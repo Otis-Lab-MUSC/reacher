@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **A shock in flight is never extended** (`fr`, `vi`, `pr`). A reward whose AUX step runs while the pulse is HIGH makes no draw (the PRNG and the block counters do not move) and logs `SHOCK_SUPPRESSED` with an added `"reason":"pulse_active"`. Before, the pulse restarted, so rewards closer together than the shock duration merged into one longer shock. `fr` changes too and needs its shock rows re-benched
 - `AUX_SET_DURATION (1472)` and `AUX_SET_ONSET_DELAY (1477)` patch the AUX step in place instead of calling `ReconfigureChain()`, which zeroed `pressCount` on `fr` and `pr` mid-session
 - `appendAuxStep()` returns whether the step fit, and `AUX_ARM (1401)` is refused with a level-`006` `AUX_UNCONFIGURED` line ("AUX step missing from the reward chain") while chain 0 holds no AUX step
+- `AUX_TEST (1403)` is refused while a pulse is on (from a test or a reward) with a level-`006` `AUX_PULSE_ACTIVE` line; the pulse keeps its end. Before, the test restarted the pulse and the shock ran longer
 - The raw `*IDN?` query, `TEST_MODE` turned on as well as off, and `SESSION_START` (which ends test mode) force the AUX output LOW, so a test pulse never runs into a session
 
 ### Removed

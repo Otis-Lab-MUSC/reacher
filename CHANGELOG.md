@@ -27,6 +27,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (firmware and simulator)
 - The firmware refuses `AUX_ARM` with `AUX_UNCONFIGURED` when reward chain 0 has no AUX step, and
   refuses any other pin setter that asks for the AUX pin (`PIN_IN_USE_BY_AUX`)
+- `AUX_TEST` is refused while a shock is on (a test pulse or a reward's): the firmware and the
+  simulator answer a level-`006` `AUX_PULSE_ACTIVE` line and the pulse keeps its end, where before
+  the pulse restarted and the shock ran longer
 
 ### Removed
 - The external TTL session-start trigger, end to end: `POST /api/program/{id}/arm-trigger`

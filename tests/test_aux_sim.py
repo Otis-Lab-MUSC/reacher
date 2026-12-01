@@ -330,6 +330,36 @@ def test_aux_test_logs_like_pump_test():
     assert _drain(q) == [{"level": "000", "device": "AUX_1", "param": "test", "value": "FIRED"}]
 
 
+def test_a_test_during_a_pulse_is_refused_and_the_pulse_keeps_its_end():
+    sim, q = _sim()
+    _send(sim, CONFIGURE)
+    sim.start()
+    sim.run_until(100)
+    _send(sim, 1403)
+    end = sim.aux_pulse_end
+    _drain(q)
+    sim.run_until(300)
+    assert sim._clock == 300
+    _send(sim, 1403)
+    assert _drain(q) == [{
+        "level": "006", "device": "AUX", "error_code": "AUX_PULSE_ACTIVE", "command": 1403,
+        "desc": "AUX pulse in progress: test refused",
+    }]
+    assert sim.aux_pulse_end == end
+
+
+def test_a_test_after_the_pulse_ends_fires():
+    sim, q = _sim()
+    _send(sim, CONFIGURE)
+    sim.start()
+    sim.run_until(100)
+    _send(sim, 1403)
+    sim.run_until(700)
+    _drain(q)
+    _send(sim, 1403)
+    assert _drain(q) == [{"level": "000", "device": "AUX_1", "param": "test", "value": "FIRED"}]
+
+
 # --- Test contexts and forced-off rules -----------------------------------
 
 

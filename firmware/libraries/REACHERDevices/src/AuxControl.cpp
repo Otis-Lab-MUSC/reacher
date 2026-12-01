@@ -95,6 +95,11 @@ bool handleAuxCommand(Scheduler& sched, Aux& aux, int command, JsonDocument& jso
       aux.ForceOff(); aux.ArmToggle(false); break;
     case Cmd::AUX_TEST:
       if (!aux.Configured()) { auxUnconfiguredError(command); break; }
+      // A second test would restart the pulse and lengthen the shock in progress.
+      if (aux.PulseActive()) {
+        Serial.println(F("{\"level\":\"006\",\"device\":\"AUX\",\"error_code\":\"AUX_PULSE_ACTIVE\",\"command\":1403,\"desc\":\"AUX pulse in progress: test refused\"}"));
+        break;
+      }
       aux.Test(millis());
       logParamChange(F("AUX_1"), F("test"), F("FIRED")); break;
     case Cmd::AUX_SET_DURATION:

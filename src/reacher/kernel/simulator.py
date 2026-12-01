@@ -761,6 +761,13 @@ class FirmwareSimulator:
             if not self._aux_configured:
                 self._aux_unconfigured_error(1403)
                 return
+            if self._aux_pulse_active(self._clock):
+                # A second test would restart the pulse and lengthen the shock in progress.
+                self._send({
+                    "level": "006", "device": "AUX", "error_code": "AUX_PULSE_ACTIVE", "command": 1403,
+                    "desc": "AUX pulse in progress: test refused",
+                })
+                return
             # Aux::Test: one pulse now, armed or not.
             self.aux_pulse_end = self._clock + self.aux_duration
             self._send({"level": "000", "device": "AUX_1", "param": "test", "value": "FIRED"})

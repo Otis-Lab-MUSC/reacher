@@ -63,6 +63,9 @@ public:
   // Inline: an out-of-line member shifts the pavlovian hex through the shared archive.
   bool Configured() const { return duration > 0 && (mode == AUX_MODE_INDEPENDENT || blockN > 0); }
 
+  /// @brief True while a pulse window is open (the pin is HIGH or about to be).
+  bool PulseActive() const { return active; }
+
   /// @brief Drop the pin LOW and move the output to @p newPin.
   void SetPin(int8_t newPin) { ForceOff(); Device::SetPin(newPin); }
 

@@ -419,6 +419,51 @@ def test_a_test_mode_toggle_drops_a_pulse(run, sketch, enable):
     assert not result.high_at(sent + 1), f"{sketch}: pulse outlived TEST_MODE: {result.runs()}"
 
 
+# --- A test pulse is refused while the shock is on ------------------------------------
+
+PULSE_ACTIVE_REFUSAL = {
+    "level": "006",
+    "device": "AUX",
+    "error_code": "AUX_PULSE_ACTIVE",
+    "command": 1403,
+    "desc": "AUX pulse in progress: test refused",
+}
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_during_a_test_pulse_is_refused_and_the_pulse_keeps_its_end(run, sketch):
+    script = Script(sketch)
+    first = script.send({"cmd": 1472, "duration": 500}, {"cmd": 1403}, at=1)
+    script.send({"cmd": 1403}, at=first + 200)
+    script.end = first + 1500
+    result = run(script)
+    assert result.runs() == [(first, first + 500)], f"{sketch}: the pulse was restarted: {result.runs()}"
+    assert PULSE_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+    fired = [e for e in result.events if e.get("device") == "AUX_1" and e.get("value") == "FIRED"]
+    assert len(fired) == 1, f"{sketch}: {fired}"
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_during_a_reward_shock_is_refused(run, sketch):
+    script, sent = _shock_then(sketch, {"cmd": 1403})
+    result = run(script)
+    rewarded = sent - 100
+    assert result.runs() == [(rewarded, rewarded + 500)], f"{sketch}: {result.runs()}"
+    assert PULSE_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_after_the_pulse_ends_fires(run, sketch):
+    """Golden negative: once the pin is LOW again a test pulse runs as usual."""
+    script = Script(sketch)
+    first = script.send({"cmd": 1472, "duration": 500}, {"cmd": 1403}, at=1)
+    second = script.send({"cmd": 1403}, at=first + 600)
+    script.end = second + 1000
+    result = run(script)
+    assert result.runs() == [(first, first + 500), (second, second + 500)], f"{sketch}: {result.runs()}"
+    assert not [e for e in result.events if e.get("error_code") == "AUX_PULSE_ACTIVE"]
+
+
 # --- A queued onset never fires late --------------------------------------------------
 
 
