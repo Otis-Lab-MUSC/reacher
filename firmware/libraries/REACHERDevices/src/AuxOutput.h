@@ -21,12 +21,16 @@ static constexpr uint8_t  AUX_MAX_BLOCK_N     = 100;
 static constexpr uint8_t AUX_MODE_INDEPENDENT = 0;
 static constexpr uint8_t AUX_MODE_BLOCK       = 1;
 
+/// The line stays LOW at least this long between two pulses: a box that switches on the
+/// TTL level would take two pulses with a shorter gap as one shock of twice the length.
+static constexpr uint32_t AUX_MIN_GAP_MS = 10;
+
 /// @brief Outcome of one reward reaching the AUX step.
 enum class AuxOutcome : uint8_t {
   FIRED,       ///< Pulse started (SHOCK)
   OMITTED,     ///< Draw said no (SHOCK_OMITTED)
   SUPPRESSED,  ///< Test context with test-fire off; no draw (SHOCK_SUPPRESSED)
-  PULSE_ACTIVE ///< A pulse is already HIGH; no draw (SHOCK_SUPPRESSED, reason pulse_active)
+  PULSE_ACTIVE ///< A pulse is HIGH, or the line is in its low gap; no draw (SHOCK_SUPPRESSED, reason pulse_active)
 };
 
 /// @brief TTL output driven HIGH for the pulse width. Intensity is set on the box.
@@ -63,8 +67,11 @@ public:
   // Inline: an out-of-line member shifts the pavlovian hex through the shared archive.
   bool Configured() const { return duration > 0 && (mode == AUX_MODE_INDEPENDENT || blockN > 0); }
 
-  /// @brief True while a pulse window is open (the pin is HIGH or about to be).
-  bool PulseActive() const { return active; }
+  /// @brief True while a pulse window is open (the pin is HIGH or about to be), and for
+  ///        AUX_MIN_GAP_MS after the pin last went LOW, whether the pulse expired or was forced off.
+  bool PulseActive(uint32_t now) const {
+    return active || (lowGap && (int32_t)(now - lowTimestamp) < (int32_t)AUX_MIN_GAP_MS);
+  }
 
   /// @brief Drop the pin LOW and move the output to @p newPin.
   void SetPin(int8_t newPin) { ForceOff(); Device::SetPin(newPin); }
@@ -103,10 +110,13 @@ private:
   bool     active;
   uint32_t startTimestamp;
   uint32_t endTimestamp;
+  bool     lowGap;        ///< The pin went LOW less than AUX_MIN_GAP_MS ago
+  uint32_t lowTimestamp;  ///< When the pin last went LOW
 
   AuxDraw  draw;
 
   void StartPulse(uint32_t now);
+  void EndPulse(uint32_t now);
 };
 
 #endif // __AVR_ATmega2560__

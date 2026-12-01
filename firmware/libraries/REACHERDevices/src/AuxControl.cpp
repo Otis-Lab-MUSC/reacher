@@ -95,8 +95,13 @@ bool handleAuxCommand(Scheduler& sched, Aux& aux, int command, JsonDocument& jso
       aux.ForceOff(); aux.ArmToggle(false); break;
     case Cmd::AUX_TEST:
       if (!aux.Configured()) { auxUnconfiguredError(command); break; }
-      // A second test would restart the pulse and lengthen the shock in progress.
-      if (aux.PulseActive()) {
+      // A test shock in a session (paused too) would reach the animal with no SHOCK event in the data.
+      if (sched.IsSessionActive()) {
+        Serial.println(F("{\"level\":\"006\",\"device\":\"AUX\",\"error_code\":\"AUX_SESSION_ACTIVE\",\"command\":1403,\"desc\":\"Session running: test refused\"}"));
+        break;
+      }
+      // A test inside a pulse or its low gap would lengthen the shock or run two into one.
+      if (aux.PulseActive(millis())) {
         Serial.println(F("{\"level\":\"006\",\"device\":\"AUX\",\"error_code\":\"AUX_PULSE_ACTIVE\",\"command\":1403,\"desc\":\"AUX pulse in progress: test refused\"}"));
         break;
       }

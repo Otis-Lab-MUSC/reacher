@@ -246,6 +246,7 @@ void EndSession() {
   SESSION_END_TIMESTAMP = millis();
   microscope.Pause(SESSION_END_TIMESTAMP);
   scheduler.EndSession(SESSION_END_TIMESTAMP);
+  aux.SetTestFire(false);  // at END, not the drain: a test-context reward in the drain must not shock
 
   Serial.print(F("{\"level\":\"007\",\"device\":\"CONTROLLER\",\"event\":\"END\",\"timestamp\":"));
   Serial.print(SESSION_END_TIMESTAMP - SESSION_START_TIMESTAMP);

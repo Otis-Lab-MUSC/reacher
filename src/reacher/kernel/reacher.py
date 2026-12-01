@@ -168,6 +168,13 @@ _COMMAND_STATE_MAP: dict[int, tuple[str, str, object]] = {
     1485: ("AUX", "test_fire", _USE_VALUE),
 }
 
+# The pin setters and the row field each one sets. The board can refuse any of them
+# (AUX_PIN_CONFLICT for 1476, PIN_IN_USE_BY_AUX for the rest), so the host keeps the
+# pin it showed before each send and puts it back on a refusal.
+_PIN_SETTER_FIELDS: dict[int, tuple[str, str]] = {
+    code: (device, field) for code, (device, field, _) in _COMMAND_STATE_MAP.items() if field in ("pin", "trigger_pin")
+}
+
 class REACHER:
     """A class to manage serial communication and data collection for REACHER experiments."""
 
@@ -281,7 +288,8 @@ class REACHER:
         # active at arrival; these also record the other pump for the session totals.
         self._infusions_by_pump: Dict[str, int] = {"PUMP_1": 0, "PUMP_2": 0}
         self._reward_pump: str = "PUMP_1"  # Firmware power-on target; SET_ACTIVE_PUMP (221) moves it
-        self._aux_pin_before_set: Optional[int] = None  # restored if firmware refuses AUX_SET_PIN
+        # The pin each setter's device showed before its last send: restored if the board refuses it.
+        self._pin_before_set: Dict[int, Optional[int]] = {}
         # None follows the reward pump; an explicit list pins which pumps' infusions count.
         self._counted_pumps: Optional[List[str]] = None
         # Counted off the serial stream for the same reason as infusions: an
@@ -948,11 +956,70 @@ class REACHER:
             self._update_hardware_setting("AUX", {"armed": False})
         elif error_code == "AUX_PIN_CONFLICT":
             # The optimistic pin from sending 1476 never took effect on the board.
-            with self.thread_lock:
-                previous = self._aux_pin_before_set
-            if previous is not None:
-                self._update_hardware_setting("AUX", {"pin": previous})
+            self._restore_pin_before_set(int(CommandCode.AUX_SET_PIN), event.get("pin"))
+        elif error_code == "PIN_IN_USE_BY_AUX":
+            self._handle_pin_in_use_by_aux(event)
         self._emit("error", event)
+
+    def _remember_pin_before_set(self, code: int) -> None:
+        """Keep the pin a setter's device shows now, to put back if the board refuses the send."""
+        device, field = _PIN_SETTER_FIELDS[code]
+        # Pins.h PIN_AUX is the only power-on pin the host knows; other rows show a pin only once one was sent.
+        default = _AUX_DEFAULT_PIN if code == int(CommandCode.AUX_SET_PIN) else None
+        with self.thread_lock:
+            row = next((e for e in self.hardware_settings if e.get("device") == device), {})
+            self._pin_before_set[code] = row.get(field, default)
+
+    def _restore_pin_before_set(self, code: int, refused_pin: object = None) -> Optional[int]:
+        """Put back the pin a refused setter's device showed before the send, and return the pin it shows after.
+
+        With no pin shown before the send, the row drops the pin the board refused.
+        Nothing changes when this setter was never sent, or when the row shows a pin other than the
+        refused one: a later send the board took has replaced it.
+        """
+        device, field = _PIN_SETTER_FIELDS[code]
+        with self.thread_lock:
+            if code not in self._pin_before_set:
+                return None
+            row = next((e for e in self.hardware_settings if e.get("device") == device), {})
+            current = row.get(field)
+            if refused_pin is not None and current is not None and str(current) != str(refused_pin):
+                return current
+            previous = self._pin_before_set[code]
+        if previous is None:
+            self._drop_hardware_field(device, field)
+        else:
+            self._update_hardware_setting(device, {field: previous})
+        return previous
+
+    def _handle_pin_in_use_by_aux(self, event: dict) -> None:
+        """Undo the pin of a setter the board refused because AUX holds that pin, and warn naming it.
+
+        The pin-override replay at connect sends through send_command and cannot see this
+        answer, so the warning is what tells the operator which saved override did not apply.
+        """
+        command = event.get("command")
+        if not isinstance(command, (int, str)) or not str(command).isdigit():
+            return
+        code = int(command)
+        if code not in _PIN_SETTER_FIELDS:
+            return
+        device = _PIN_SETTER_FIELDS[code][0]
+        previous = self._restore_pin_before_set(code, event.get("pin"))
+        kept = f"pin {previous}" if previous is not None else "its previous pin"
+        message = f"Board refused {device} pin {event.get('pin')}: the pin is in use by AUX. {device} stays on {kept}."
+        self.logger.warning(message)
+        self._emit("warning", {"reason": "pin_in_use_by_aux", "message": message})
+
+    def _drop_hardware_field(self, device: str, field: str) -> None:
+        """Remove one field from a device's row and emit the row, so the host stops showing it."""
+        with self.thread_lock:
+            row = next((e for e in self.hardware_settings if e.get("device") == device), None)
+            if row is None or field not in row:
+                return
+            del row[field]
+            emit_data = dict(row)
+        self._emit("config", emit_data)
 
     # Minimum firmware version check
     MIN_FIRMWARE_VERSION = "v2.0.0"
@@ -1400,10 +1467,8 @@ class REACHER:
         if code == int(CommandCode.SET_ACTIVE_PUMP):
             with self.thread_lock:
                 self._reward_pump = "PUMP_2" if value else "PUMP_1"
-        if code == int(CommandCode.AUX_SET_PIN):
-            with self.thread_lock:
-                row = next((e for e in self.hardware_settings if e.get("device") == "AUX"), {})
-                self._aux_pin_before_set = row.get("pin", _AUX_DEFAULT_PIN)
+        if code in _PIN_SETTER_FIELDS:
+            self._remember_pin_before_set(code)
         if code in _COMMAND_STATE_MAP:
             device, field, mapped = _COMMAND_STATE_MAP[code]
             effective = value if mapped is _USE_VALUE else mapped

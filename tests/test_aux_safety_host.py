@@ -94,6 +94,107 @@ def test_pin_conflict_without_prior_pin_restores_default(reacher):
     assert _aux(reacher)["pin"] == 22
 
 
+#: Every pin setter the board refuses onto the AUX pin, and the row field its send sets.
+PIN_SETTER_FIELDS = {
+    376: ("CUE", "pin"), 386: ("CUE2", "pin"), 476: ("PUMP", "pin"), 486: ("PUMP2", "pin"), 576: ("LICK", "pin"),
+    676: ("LASER", "pin"), 976: ("MICROSCOPE", "trigger_pin"), 1076: ("LEVER_RH", "pin"), 1376: ("LEVER_LH", "pin"),
+    1176: ("SLM", "pin"),
+}
+
+
+def _in_use_by_aux(command, pin=22):
+    return {"level": "006", "device": "AUX", "error_code": "PIN_IN_USE_BY_AUX", "desc": "Pin in use by AUX",
+            "command": command, "pin": pin}
+
+
+def _row(reacher, device) -> dict:
+    return next((e for e in reacher.get_hardware_settings() if e["device"] == device), {})
+
+
+@pytest.mark.parametrize("command", sorted(PIN_SETTER_FIELDS))
+def test_pin_refused_for_aux_restores_the_previous_pin(reacher, command):
+    device, field = PIN_SETTER_FIELDS[command]
+    reacher.send_command(command, 30)
+    reacher.send_command(command, 22)
+    assert _row(reacher, device)[field] == 22
+    reacher.handle_firmware_error(_in_use_by_aux(command))
+    assert _row(reacher, device)[field] == 30
+
+
+def test_pin_refused_for_aux_reads_a_string_command_echo(reacher):
+    reacher.send_command(476, 30)
+    reacher.send_command(476, 22)
+    reacher.handle_firmware_error(_in_use_by_aux("476"))
+    assert _row(reacher, "PUMP")["pin"] == 30
+
+
+def test_pin_refused_for_aux_with_no_prior_pin_shows_no_pin(reacher):
+    """The host never knew the board's pin, so it stops showing the one the board refused."""
+    reacher.send_command(476, 22)
+    reacher.handle_firmware_error(_in_use_by_aux(476))
+    assert "pin" not in _row(reacher, "PUMP")
+
+
+def test_pin_refused_for_aux_leaves_other_devices_alone(reacher):
+    reacher.send_command(376, 30)
+    reacher.send_command(476, 31)
+    reacher.send_command(476, 22)
+    reacher.handle_firmware_error(_in_use_by_aux(476))
+    assert _row(reacher, "CUE")["pin"] == 30
+    assert _row(reacher, "PUMP")["pin"] == 31
+
+
+def test_pin_refused_for_aux_warns_naming_the_override(reacher):
+    """A saved override replayed at connect is sent like any other; the refusal names it, since the replay
+    cannot see the board's answer."""
+    events = []
+    reacher.session_id = "warn"
+    reacher.event_callback = lambda _sid, kind, data: events.append((kind, data))
+    reacher.send_command(476, 4)
+    reacher.send_command(476, 22)
+    reacher.handle_firmware_error(_in_use_by_aux(476))
+    warnings = [data["message"] for kind, data in events if kind == "warning"]
+    assert warnings == ["Board refused PUMP pin 22: the pin is in use by AUX. PUMP stays on pin 4."]
+
+
+def test_a_late_refusal_leaves_a_later_accepted_pin(reacher):
+    """30 taken, 22 refused, 7 sent before the refusal is read: the board is on 7, so the row stays on 7."""
+    events = []
+    reacher.session_id = "late"
+    reacher.event_callback = lambda _sid, kind, data: events.append((kind, data))
+    reacher.send_command(476, 30)
+    reacher.send_command(476, 22)
+    reacher.send_command(476, 7)
+    reacher.handle_firmware_error(_in_use_by_aux(476))
+    assert _row(reacher, "PUMP")["pin"] == 7
+    warnings = [data["message"] for kind, data in events if kind == "warning"]
+    assert warnings == ["Board refused PUMP pin 22: the pin is in use by AUX. PUMP stays on pin 7."]
+
+
+def test_a_late_refusal_with_no_prior_pin_leaves_a_later_accepted_pin(reacher):
+    reacher.send_command(476, 22)
+    reacher.send_command(476, 7)
+    reacher.handle_firmware_error(_in_use_by_aux(476))
+    assert _row(reacher, "PUMP")["pin"] == 7
+
+
+def test_a_late_aux_pin_conflict_leaves_a_later_accepted_aux_pin(reacher):
+    reacher.send_command(AUX_SET_PIN, 30)
+    reacher.send_command(AUX_SET_PIN, 5)
+    reacher.send_command(AUX_SET_PIN, 31)
+    reacher.handle_firmware_error({"level": "006", "device": "AUX", "error_code": "AUX_PIN_CONFLICT",
+                                   "desc": "AUX pin in use by another device", "command": 1476, "pin": 5})
+    assert _aux(reacher)["pin"] == 31
+
+
+def test_other_firmware_errors_restore_no_pin(reacher):
+    reacher.send_command(476, 30)
+    reacher.send_command(476, 22)
+    reacher.handle_firmware_error({"level": "006", "device": "AUX", "error_code": "AUX_PULSE_ACTIVE",
+                                   "command": 1403, "desc": "AUX pulse in progress: test refused"})
+    assert _row(reacher, "PUMP")["pin"] == 22
+
+
 def test_identify_disarms_mirror(reacher):
     reacher.update_firmware_information(dict(IDN_FR_AUX))
     reacher.code_dict["001"](_line("ARMED"))

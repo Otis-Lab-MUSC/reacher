@@ -30,6 +30,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `AUX_TEST` is refused while a shock is on (a test pulse or a reward's): the firmware and the
   simulator answer a level-`006` `AUX_PULSE_ACTIVE` line and the pulse keeps its end, where before
   the pulse restarted and the shock ran longer
+- `AUX_TEST` is refused during a session, paused included, with a level-`006` `AUX_SESSION_ACTIVE`
+  line (firmware and simulator): a test shock reached the animal with no `SHOCK` event in the data
+- The shock line rests LOW at least 10 ms between two pulses, counted from when it last went LOW
+  (pulse end or forced off). A reward in that gap logs `SHOCK_SUPPRESSED` (`pulse_active`) with no
+  draw, and `AUX_TEST` in it is refused with `AUX_PULSE_ACTIVE` (firmware and simulator)
+- The firmware clears test-fire at `SESSION_END` instead of at the end of the 200 ms drain, so a
+  `TEST_CHAIN` or test-mode press inside the drain no longer shocks
+- When the board refuses a pin setter with `PIN_IN_USE_BY_AUX`, the host puts back the pin it showed
+  before the send (or stops showing one it never knew) and logs a warning naming the device and the
+  refused pin. A saved pin override replayed at connect is still counted as replayed, because the
+  replay cannot see the board's answer; that warning is what names the override that did not apply
+- CI fails, rather than skips, the native firmware tests when the ArduinoJson source or a host C++
+  compiler is missing
+
+### Fixed
+- Simulator: pausing a session drops a shock in flight, as `Scheduler::SetPaused` does, so a
+  reward after the resume shocks where the board shocks
+- Simulator: outside a session a shock pulse is timed on wall time (session time in a session, in
+  both realtime and fast modes). Before, the clock stood still between sessions, so after one
+  `AUX_TEST` every later test was refused and a second `TEST_CHAIN` was suppressed. The 10 ms rest
+  after a pulse cut by `SESSION_START` or `SESSION_END` carries over onto the other clock
 
 ### Removed
 - The external TTL session-start trigger, end to end: `POST /api/program/{id}/arm-trigger`

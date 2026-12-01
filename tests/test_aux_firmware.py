@@ -243,6 +243,127 @@ def test_a_reward_after_the_pulse_ends_draws_again(run, sketch):
     assert [e["event"] for e in outcomes] == ["SHOCK"] * 7
 
 
+# --- The line stays LOW for at least AUX_MIN_GAP_MS between pulses --------------------
+
+#: AuxOutput.h AUX_MIN_GAP_MS: a level-triggered box sees two pulses closer than this as one long shock.
+AUX_MIN_GAP_MS = 10
+
+
+@pytest.mark.parametrize("after_end", [1, 9, 10, 11])
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_reward_in_the_low_gap_after_a_shock_is_suppressed(run, sketch, after_end):
+    """``end`` is the first LOW tick; a reward before end + 10 makes no draw and starts no pulse."""
+    duration = 500 if after_end % 2 == 0 else 501  # VI rewards land on every other tick only
+    script = armed_session(sketch, {"cmd": 1472, "duration": duration})
+    first = script.press(200)
+    end = first + duration
+    second = script.press(end + after_end - DEBOUNCE_MS)
+    assert second - end == after_end
+    script.end = second + 1000
+    result = run(script)
+    outcomes = [(e["event"], e.get("reason")) for e in result.aux_outcomes()]
+    if after_end < AUX_MIN_GAP_MS:
+        assert outcomes == [("SHOCK", None), ("SHOCK_SUPPRESSED", "pulse_active")], f"{sketch}: {outcomes}"
+        assert result.runs() == [(first, end)], f"{sketch}: {result.runs()}"
+    else:
+        assert outcomes == [("SHOCK", None), ("SHOCK", None)], f"{sketch}: {outcomes}"
+        assert result.runs() == [(first, end), (second, second + duration)], f"{sketch}: {result.runs()}"
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_the_low_gap_between_pulses_is_never_under_10_ms_under_rapid_rewards(run, sketch):
+    """Rewards land 1-15 ms after each 60 ms pulse would end; the line still rests 10 ms between pulses."""
+    script = armed_session(sketch, {"cmd": 1472, "duration": 60})
+    at = 200
+    for spacing in [*range(1, 16)] * 3:
+        at = script.press(at, ms=30) - DEBOUNCE_MS + 60 + spacing
+    script.end = at + 500
+    result = run(script)
+    runs = result.runs()
+    gaps = [start - end for (_, end), (start, _) in zip(runs, runs[1:])]
+    assert len(runs) >= 10, f"{sketch}: {runs}"
+    assert min(gaps) >= AUX_MIN_GAP_MS, f"{sketch}: low gaps {gaps}"
+    assert any(e.get("reason") == "pulse_active" for e in result.aux_outcomes()), f"{sketch}: the gap was never hit"
+
+
+@pytest.mark.parametrize("after_end", [1, 9, 10])
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_in_the_low_gap_is_refused(run, sketch, after_end):
+    script = Script(sketch)
+    first = script.send({"cmd": 1472, "duration": 500}, {"cmd": 1403}, at=1)
+    end = first + 500
+    second = script.send({"cmd": 1403}, at=end + after_end)
+    script.end = second + 1000
+    result = run(script)
+    if after_end < AUX_MIN_GAP_MS:
+        assert result.runs() == [(first, end)], f"{sketch}: {result.runs()}"
+        assert PULSE_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+    else:
+        assert result.runs() == [(first, end), (second, second + 500)], f"{sketch}: {result.runs()}"
+        assert PULSE_ACTIVE_REFUSAL not in result.events
+
+
+@pytest.mark.parametrize("after_off", [4, 10])  # even: VI rewards land on every other tick only
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_the_low_gap_runs_from_a_forced_off(run, sketch, after_off):
+    """A pulse cut short by DISARM rests the line 10 ms from the cut, not from its planned end."""
+    script, cut = _shock_then(sketch, {"cmd": 1400}, {"cmd": 1401})
+    second = script.press(cut + after_off - DEBOUNCE_MS)
+    assert second - cut == after_off
+    result = run(script)
+    rewarded = cut - 100
+    outcomes = [(e["event"], e.get("reason")) for e in result.aux_outcomes()]
+    if after_off < AUX_MIN_GAP_MS:
+        assert outcomes == [("SHOCK", None), ("SHOCK_SUPPRESSED", "pulse_active")], f"{sketch}: {outcomes}"
+        assert result.runs() == [(rewarded, cut)], f"{sketch}: {result.runs()}"
+    else:
+        assert outcomes == [("SHOCK", None), ("SHOCK", None)], f"{sketch}: {outcomes}"
+        assert result.runs() == [(rewarded, cut), (second, second + 500)], f"{sketch}: {result.runs()}"
+
+
+@pytest.mark.parametrize("after_end", [5, 10])
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_right_after_end_waits_out_the_gap_from_the_cut_shock(run, sketch, after_end):
+    script, ended = _shock_then(sketch, {"cmd": 100})
+    sent = script.send({"cmd": 1403}, at=ended + after_end)
+    script.end = sent + 1000
+    result = run(script)
+    rewarded = ended - 100
+    if after_end < AUX_MIN_GAP_MS:
+        assert result.runs() == [(rewarded, ended)], f"{sketch}: {result.runs()}"
+        assert PULSE_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+    else:
+        assert result.runs() == [(rewarded, ended), (sent, sent + 500)], f"{sketch}: {result.runs()}"
+
+
+@pytest.mark.parametrize("after_start", [5, 11])  # odd: VI rewards land on every other tick only
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_pulse_cut_by_start_rests_the_line_into_the_session(run, sketch, after_start):
+    script = Script(sketch)
+    tested = script.send(
+        *EVERY_PRESS_REWARDS[sketch],
+        {"cmd": 1001},
+        {"cmd": 1472, "duration": 500},
+        {"cmd": 1481, "probability": 100},
+        {"cmd": 1401},
+        {"cmd": 1403},
+    )
+    start = script.send({"cmd": 101}, at=tested + 100)
+    if sketch == "vi":
+        script.window_period = VI_PERIOD_MS
+    rewarded = script.press(start + after_start - DEBOUNCE_MS)
+    assert rewarded - start == after_start
+    script.end = rewarded + 1000
+    result = run(script)
+    outcomes = [(e["event"], e.get("reason")) for e in result.aux_outcomes()]
+    if after_start < AUX_MIN_GAP_MS:
+        assert outcomes == [("SHOCK_SUPPRESSED", "pulse_active")], f"{sketch}: {outcomes}"
+        assert result.runs() == [(tested, start)], f"{sketch}: {result.runs()}"
+    else:
+        assert outcomes == [("SHOCK", None)], f"{sketch}: {outcomes}"
+        assert result.runs() == [(tested, start), (rewarded, rewarded + 500)], f"{sketch}: {result.runs()}"
+
+
 # --- The AUX step of reward chain 0 ---------------------------------------------------
 
 #: Every command that rebuilds reward chain 0 (ReconfigureChain() paths), the AUX
@@ -429,6 +550,14 @@ PULSE_ACTIVE_REFUSAL = {
     "desc": "AUX pulse in progress: test refused",
 }
 
+SESSION_ACTIVE_REFUSAL = {
+    "level": "006",
+    "device": "AUX",
+    "error_code": "AUX_SESSION_ACTIVE",
+    "command": 1403,
+    "desc": "Session running: test refused",
+}
+
 
 @pytest.mark.parametrize("sketch", AUX_SKETCHES)
 def test_a_test_during_a_test_pulse_is_refused_and_the_pulse_keeps_its_end(run, sketch):
@@ -445,11 +574,40 @@ def test_a_test_during_a_test_pulse_is_refused_and_the_pulse_keeps_its_end(run, 
 
 @pytest.mark.parametrize("sketch", AUX_SKETCHES)
 def test_a_test_during_a_reward_shock_is_refused(run, sketch):
+    """In a session the session refusal comes first; the shock keeps its end either way."""
     script, sent = _shock_then(sketch, {"cmd": 1403})
     result = run(script)
     rewarded = sent - 100
     assert result.runs() == [(rewarded, rewarded + 500)], f"{sketch}: {result.runs()}"
-    assert PULSE_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+    assert SESSION_ACTIVE_REFUSAL in result.events, f"{sketch}: {result.events}"
+
+
+@pytest.mark.parametrize("paused", [False, True], ids=["running", "paused"])
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_during_a_session_is_refused(run, sketch, paused):
+    """A test shock would reach the animal with no SHOCK event in the session data."""
+    script = armed_session(sketch, rewards=False)
+    if paused:
+        script.send({"cmd": 105, "paused": True}, at=290)
+    script.send({"cmd": 1403}, at=300)
+    script.end = 1000
+    result = run(script)
+    assert not result.runs(), f"{sketch}: a test pulse ran in the session: {result.runs()}"
+    refusals = [e for e in result.events if e.get("level") == "006"]
+    assert refusals == [SESSION_ACTIVE_REFUSAL], f"{sketch}: {refusals}"
+    assert not [e for e in result.events if e.get("device") == "AUX_1" and e.get("value") == "FIRED"]
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_a_test_after_the_session_ends_fires(run, sketch):
+    """Golden negative: once END has run, a test pulse is allowed again."""
+    script = armed_session(sketch, rewards=False)
+    script.send({"cmd": 100}, at=200)
+    sent = script.send({"cmd": 1403}, at=300)
+    script.end = 1000
+    result = run(script)
+    assert result.runs() == [(sent, sent + 500)], f"{sketch}: {result.runs()}"
+    assert SESSION_ACTIVE_REFUSAL not in result.events
 
 
 @pytest.mark.parametrize("sketch", AUX_SKETCHES)
@@ -515,3 +673,95 @@ def test_a_test_pulse_does_not_carry_into_a_session(run, sketch):
     result = run(script)
     assert result.high_at(sent - 1), f"{sketch}: the test pulse never started"
     assert not result.high_at(sent + 1), f"{sketch}: the test pulse ran into the session: {result.runs()}"
+
+
+# --- Test-fire never outlives the session it was given for -----------------------------
+
+#: The drain window (SCOPE_DRAIN_MS) keeps AUX armed for 200 ms after END; these commands reach it there.
+_DRAIN_TESTS = {
+    "test_chain": [("fr", "vi", "pr"), [{"cmd": 103}]],
+    # VI's window placement in test mode never rewards this press, so only fr and pr can show it.
+    "test_mode_press": [("fr", "pr"), [{"cmd": 104, "enable": True}]],
+}
+
+
+@pytest.mark.parametrize(
+    ("sketch", "case"),
+    [(sketch, case) for case, (sketches, _) in _DRAIN_TESTS.items() for sketch in sketches],
+)
+def test_test_fire_ends_at_end_not_at_the_drain(run, sketch, case):
+    """END clears test-fire at once; inside the 200 ms drain a test-context reward is suppressed."""
+    script = armed_session(sketch, {"cmd": 1485, "enable": True})
+    ended = script.send({"cmd": 100}, at=300)
+    script.send(*_DRAIN_TESTS[case][1], at=ended + 5)
+    if case == "test_mode_press":
+        script.press(ended + 10)
+    script.end = ended + 1500
+    result = run(script)
+    assert not result.runs(), f"{sketch}: a test-context shock ran in the drain: {result.runs()}"
+    assert [e["event"] for e in result.aux_outcomes()] == ["SHOCK_SUPPRESSED"], f"{sketch}: {result.aux_outcomes()}"
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_session_end_disarms_and_clears_test_fire(run, sketch):
+    """After END and the drain, TEST_CHAIN must not deliver a real pulse."""
+    script = Script(sketch)
+    start = script.send(
+        {"cmd": 1472, "duration": 500},
+        {"cmd": 1481, "probability": 100},
+        {"cmd": 1401},
+        {"cmd": 1485, "enable": True},
+        {"cmd": 101},
+    )
+    script.send({"cmd": 100}, at=start + 50)
+    chain = script.send({"cmd": 103}, at=start + 600)
+    script.end = chain + 1000
+    result = run(script)
+    assert not result.runs(), f"{sketch}: {result.runs()}"
+    assert not result.aux_outcomes(), f"{sketch}: AUX was still armed after the drain: {result.aux_outcomes()}"
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_identify_clears_test_fire(run, sketch):
+    """IDENTIFY between sessions ends the opt-in: a re-armed TEST_CHAIN is suppressed."""
+    script = Script(sketch)
+    script.send(
+        {"cmd": 1472, "duration": 500},
+        {"cmd": 1481, "probability": 100},
+        {"cmd": 1401},
+        {"cmd": 1485, "enable": True},
+        {"cmd": 102},
+        {"cmd": 1401},
+        {"cmd": 103},
+        at=1,
+    )
+    script.end = 1000
+    result = run(script)
+    assert not result.runs(), f"{sketch}: {result.runs()} {result.aux_outcomes()}"
+    assert [e["event"] for e in result.aux_outcomes()] == ["SHOCK_SUPPRESSED"], f"{sketch}: {result.aux_outcomes()}"
+
+
+# --- ARM never collects a reward made while disarmed -----------------------------------
+
+
+@pytest.mark.parametrize("sketch", AUX_SKETCHES)
+def test_arm_drops_an_onset_queued_while_disarmed(run, sketch):
+    """A reward made while AUX was disarmed must not shock because ARM came during its onset delay."""
+    script = Script(sketch)
+    script.send(
+        *EVERY_PRESS_REWARDS[sketch],
+        {"cmd": 1001},
+        {"cmd": 1472, "duration": 500},
+        {"cmd": 1481, "probability": 100},
+        {"cmd": 1484, "seed": 12345},
+        {"cmd": 1477, "delay": 1000},
+        {"cmd": 101},
+    )
+    if sketch == "vi":
+        script.window_period = VI_PERIOD_MS
+    rewarded = script.press(200)
+    script.send({"cmd": 1401}, at=rewarded + 100)
+    script.end = rewarded + 3000
+    result = run(script)
+    assert not result.runs(), f"{sketch}: {result.runs()} {result.aux_outcomes()}"
+    assert not result.aux_outcomes(), f"{sketch}: {result.aux_outcomes()}"
