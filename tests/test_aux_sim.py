@@ -50,8 +50,13 @@ def aux_events(msgs):
     return [m for m in msgs if m.get("level") == "007" and m.get("device") == "AUX_1"]
 
 
+def draws(msgs):
+    """The AUX outcomes that made a draw: a reward inside a pulse is suppressed without one."""
+    return [m for m in aux_events(msgs) if m["event"] != "SHOCK_SUPPRESSED"]
+
+
 def pattern(msgs):
-    return "".join("S" if m["event"] == "SHOCK" else "." for m in aux_events(msgs))
+    return "".join("S" if m["event"] == "SHOCK" else "." for m in draws(msgs))
 
 
 def rewards(msgs):
@@ -59,6 +64,10 @@ def rewards(msgs):
 
 
 SEED_12345 = {"cmd": 1484, "seed": 12345}
+
+#: The Mega sketches that carry the AUX output, exactly.
+AUX_PARADIGMS = ("fr", "vi", "pr")
+aux_paradigms = pytest.mark.parametrize("paradigm", AUX_PARADIGMS)
 
 
 # --- The draw itself ------------------------------------------------------
@@ -130,9 +139,41 @@ def test_one_outcome_per_reward_and_shock_spans_the_pulse():
     assert [m["start_timestamp"] for m in aux] == [m["start_timestamp"] for m in rewarded]
     for m in aux:
         assert m["pin"] == PIN_AUX
-        assert m["event"] in ("SHOCK", "SHOCK_OMITTED")
+        assert m["event"] in ("SHOCK", "SHOCK_OMITTED") or m.get("reason") == "pulse_active"
         width = m["end_timestamp"] - m["start_timestamp"]
         assert width == (250 if m["event"] == "SHOCK" else 0)
+
+
+@aux_paradigms
+def test_a_reward_inside_a_pulse_is_suppressed_without_a_draw(paradigm):
+    """Aux::Fire never extends a pulse: the overlapped reward logs SHOCK_SUPPRESSED, reason pulse_active."""
+    sim, q = _sim(paradigm)
+    _send(sim, *ARM, {"cmd": 1481, "probability": 100})
+    sim.start()
+    _drain(q)
+    t = sim._clock
+    sim._fire_chain(0, t)
+    state = sim._aux_draw.state
+    sim._fire_chain(0, t + 500)  # the pulse is still HIGH on its last tick
+    sim._fire_chain(0, t + 501)
+    events = aux_events(_drain(q))
+    assert [(m["event"], m.get("reason")) for m in events] == [
+        ("SHOCK", None), ("SHOCK_SUPPRESSED", "pulse_active"), ("SHOCK", None),
+    ]
+    assert events[1]["start_timestamp"] == events[1]["end_timestamp"] == t + 500
+    assert sim._aux_draw.state != state  # only the third reward drew
+
+
+def test_a_test_pulse_also_blocks_a_reward_draw():
+    sim, q = _sim()
+    _send(sim, *ARM, {"cmd": 1481, "probability": 100})
+    sim.start()
+    _send(sim, 1403)
+    _drain(q)
+    state = sim._aux_draw.state
+    sim._fire_chain(0, sim._clock + 100)
+    assert [m.get("reason") for m in aux_events(_drain(q))] == ["pulse_active"]
+    assert sim._aux_draw.state == state
 
 
 def test_disarmed_aux_logs_nothing():
@@ -152,16 +193,17 @@ def test_disarm_mid_session_stops_outcomes():
     assert not aux_events(_drain(q))
 
 
-def test_fr_lite_and_other_sketches_have_no_aux():
-    for paradigm in ("fr_lite", "pr", "vi"):
+def test_lite_and_other_sketches_have_no_aux():
+    for paradigm in ("fr_lite", "vi_lite", "pr_lite", "omission", "omission_lite", "pavlovian"):
         sim, msgs = run([{"cmd": 1481, "probability": 100}], paradigm=paradigm)
         assert not aux_events(msgs), paradigm
         assert not any(m.get("device") == "AUX" for m in msgs), paradigm
         assert all(step.target != "AUX" for step in sim._chains[0]), paradigm
 
 
-def test_aux_is_the_last_step_of_chain_0():
-    sim, _ = _sim()
+@aux_paradigms
+def test_aux_is_the_last_step_of_chain_0(paradigm):
+    sim, _ = _sim(paradigm)
     _send(sim, {"cmd": 1477, "delay": 40}, {"cmd": 1472, "duration": 300})
     last = sim._chains[0][-1]
     assert len(sim._chains[0]) == 6
@@ -171,8 +213,9 @@ def test_aux_is_the_last_step_of_chain_0():
 # --- Config line, seed and acks --------------------------------------------
 
 
-def test_session_start_reports_one_aux_config_line_with_seed():
-    _, msgs = run([SEED_12345, {"cmd": 1481, "probability": 30}], horizon_ms=0)
+@aux_paradigms
+def test_session_start_reports_one_aux_config_line_with_seed(paradigm):
+    _, msgs = run([SEED_12345, {"cmd": 1481, "probability": 30}], horizon_ms=0, paradigm=paradigm)
     cfg = [m for m in msgs if m.get("level") == "000" and m.get("device") == "AUX" and "param" not in m]
     assert cfg == [{
         "level": "000", "device": "AUX", "armed": True, "duration": 500, "onset_delay": 0, "mode": 0,
@@ -196,8 +239,9 @@ def test_aux_auto_seed_does_not_perturb_the_rest_of_the_session():
     assert [m for m in strip if m.get("level") == "007"] == [m for m in without if m.get("level") == "007"]
 
 
-def test_arm_refused_while_unconfigured():
-    sim, q = _sim()
+@aux_paradigms
+def test_arm_refused_while_unconfigured(paradigm):
+    sim, q = _sim(paradigm)
     _send(sim, 1401)
     assert _drain(q) == [{
         "level": "006", "device": "AUX", "error_code": "AUX_UNCONFIGURED", "command": 1401,
@@ -313,7 +357,7 @@ def test_test_mode_is_a_test_context_and_session_start_clears_it():
     sim.start()
     assert not sim._test_mode
     sim.run_until(60_000)
-    assert {m["event"] for m in aux_events(_drain(q))} == {"SHOCK"}
+    assert {m["event"] for m in draws(_drain(q))} == {"SHOCK"}
 
 
 def test_pause_drops_a_delayed_outcome_like_the_firmware_pending_queue():
@@ -341,8 +385,9 @@ def test_delayed_outcome_fires_at_reward_plus_delay_when_not_interrupted():
     assert [(m["event"], m["start_timestamp"]) for m in aux_events(_drain(q))] == [("SHOCK", t + 1000)]
 
 
-def test_identify_and_session_end_disarm_aux_and_clear_test_fire():
-    sim, _ = _sim()
+@aux_paradigms
+def test_identify_and_session_end_disarm_aux_and_clear_test_fire(paradigm):
+    sim, _ = _sim(paradigm)
     _send(sim, CONFIGURE, 1401, {"cmd": 1485, "enable": True}, 102)
     assert not sim.aux_armed and not sim.aux_test_fire
     _send(sim, CONFIGURE, 1401, {"cmd": 1485, "enable": True})
@@ -389,10 +434,11 @@ def test_unconfigured_refusal_names_the_command():
     assert [m.get("command") for m in _drain(q) if m.get("error_code") == "AUX_UNCONFIGURED"] == [1401, 1403]
 
 
+@aux_paradigms
 @pytest.mark.parametrize("cmd", [{"cmd": 1400}, {"cmd": 1476, "pin": 30}])
-def test_disarm_or_pin_change_drops_a_queued_onset_shock(cmd):
+def test_disarm_or_pin_change_drops_a_queued_onset_shock(cmd, paradigm):
     """Scheduler::ClearPendingFor(AUX): a reward's delayed shock must not survive disarm or a pin move."""
-    sim, q = _sim()
+    sim, q = _sim(paradigm)
     _send(sim, CONFIGURE, 1401, {"cmd": 1481, "probability": 100}, {"cmd": 1477, "delay": 1000})
     sim.start()
     _drain(q)
@@ -413,4 +459,68 @@ def test_queued_onset_shock_survives_an_unrelated_command():
     _send(sim, {"cmd": 1484, "seed": 7})
     sim._heap = [e for e in sim._heap if e[2].__name__ == "<lambda>"]
     sim.run_until(sim._clock + 5000)
+    assert [m["event"] for m in aux_events(_drain(q))] == ["SHOCK"]
+
+
+# --- Chain step, setters and pins ----------------------------------------------
+
+
+@aux_paradigms
+def test_aux_setters_patch_the_step_and_keep_the_press_count(paradigm):
+    """Duration and onset delay rewrite the AUX step in place: no chain rebuild, so pressCount survives."""
+    sim, _ = _sim(paradigm)
+    _send(sim, {"cmd": 201, "ratio": 3}, *ARM)
+    sim.start()
+    sim._triggers[0].press_count = 2
+    _send(sim, {"cmd": 1472, "duration": 150}, {"cmd": 1477, "delay": 200})
+    assert sim._triggers[0].press_count == 2
+    last = sim._chains[0][-1]
+    assert (last.target, last.offset, last.param) == ("AUX", 200, 150)
+
+
+def test_arm_is_refused_when_chain_0_has_no_aux_step():
+    sim, q = _sim()
+    _send(sim, CONFIGURE)
+    sim._chains[0] = [step for step in sim._chains[0] if step.target != "AUX"]
+    _drain(q)
+    _send(sim, 1401)
+    assert _drain(q) == [{
+        "level": "006", "device": "AUX", "error_code": "AUX_UNCONFIGURED", "command": 1401,
+        "desc": "AUX step missing from the reward chain",
+    }]
+    assert not sim.aux_armed
+
+
+@pytest.mark.parametrize("command", [376, 386, 476, 486, 576, 676, 1076, 1376])
+def test_other_pin_setters_refuse_the_aux_pin(command):
+    sim, q = _sim()
+    _send(sim, {"cmd": 1476, "pin": 30})
+    _drain(q)
+    _send(sim, {"cmd": command, "pin": 30})
+    assert _drain(q) == [{
+        "level": "006", "device": "AUX", "error_code": "PIN_IN_USE_BY_AUX", "desc": "Pin in use by AUX",
+        "command": command, "pin": 30,
+    }]
+    assert 30 not in sim._pins.values()
+
+
+@pytest.mark.parametrize("enable", [True, False])
+def test_a_test_mode_toggle_drops_a_test_pulse(enable):
+    sim, _ = _sim()
+    _send(sim, CONFIGURE, 1403)
+    assert sim.aux_pulse_end is not None
+    _send(sim, {"cmd": 104, "enable": enable})
+    assert sim.aux_pulse_end is None
+
+
+@aux_paradigms
+def test_a_test_pulse_before_the_session_never_suppresses_its_rewards(paradigm):
+    """The board drops a test pulse at SESSION_START; the simulator's session clock restarts at 0 there too."""
+    sim, q = _sim(paradigm)
+    _send(sim, *ARM, {"cmd": 1481, "probability": 100})
+    sim._clock = 50_000  # where a previous session left the clock
+    _send(sim, 1403)
+    sim.start()
+    _drain(q)
+    sim._fire_chain(0, 100)
     assert [m["event"] for m in aux_events(_drain(q))] == ["SHOCK"]

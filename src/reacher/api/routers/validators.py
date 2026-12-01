@@ -6,6 +6,8 @@ from typing import Any, Optional
 
 from pydantic import BaseModel
 
+from reacher.kernel.commands import AUX_PARADIGMS
+
 
 # ---------------------------------------------------------------------------
 # Pydantic models  (API contract — imported by validate.py)
@@ -410,6 +412,39 @@ def _check_pavlovian(req: ValidateConfigRequest) -> list[ValidationWarning]:
 
 
 # ---------------------------------------------------------------------------
+# Shock (AUX) overlap: advice only, the firmware already handles it
+# ---------------------------------------------------------------------------
+
+def _check_aux_overlap(req: ValidateConfigRequest) -> list[ValidationWarning]:
+    """Advise when two rewards can land closer together than the shock lasts.
+
+    The board never lengthens a shock: a reward during one delivers no shock and
+    logs SHOCK_SUPPRESSED (reason pulse_active). Every shock waits the same onset
+    delay, so only the gap between rewards matters. On FR and PR that gap is at
+    least the lever timeout; on VI two intervals' windows can meet, so it can be
+    a few milliseconds whatever the interval.
+    """
+    if req.paradigm not in AUX_PARADIGMS or not _hw(req, "aux", "armed"):
+        return []
+    duration = _hw(req, "aux", "duration") or 0
+    if duration <= 0:
+        return []
+    if _paradigm(req) == "vi":
+        why = "two VI windows can meet at an interval boundary"
+    else:
+        short = [lever for lever in ("rhLever", "lhLever")
+                 if _hw(req, lever, "armed") and (_hw(req, lever, "timeout") or 0) < duration]
+        if not short:
+            return []
+        why = "the lever timeout is shorter than the shock"
+    return [_w(
+        "hardwareUi.aux.duration",
+        f"Rewards can come less than the shock duration ({duration} ms) apart, because {why}. "
+        "A reward during a shock delivers no shock and is logged SHOCK_SUPPRESSED (pulse_active).",
+    )]
+
+
+# ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
 
@@ -419,6 +454,7 @@ def run_validation(req: ValidateConfigRequest) -> ValidateConfigResponse:
         + _check_hardware(req)
         + _check_limits(req)
         + _check_temporal(req)
+        + _check_aux_overlap(req)
         + (_check_pavlovian(req) if _paradigm(req) == "pavlovian" else [])
     )
     valid = not any(w.severity == "error" for w in all_warnings)

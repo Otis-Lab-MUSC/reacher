@@ -154,7 +154,7 @@ _COMMAND_STATE_MAP: dict[int, tuple[str, str, object]] = {
     1102: ("SLM", "frequency", _USE_VALUE),
     1103: ("SLM", "duration", _USE_VALUE),
     1176: ("SLM", "pin", _USE_VALUE),
-    # --- AUX TTL output (Mega fr) --- field names match Aux::ReportConfig's 000 line
+    # --- AUX TTL output (Mega fr, vi, pr) --- field names match Aux::ReportConfig's 000 line
     1400: ("AUX", "armed", False),
     1401: ("AUX", "armed", True),
     1472: ("AUX", "duration", _USE_VALUE),

@@ -160,7 +160,7 @@ async def get_commands(session_id: str, request: Request) -> _CommandListing:
     info = _session_or_404(request, session_id)
     paradigm = info.paradigm or "fr"
     caps = _firmware_caps(info)
-    # A paradigm name cannot tell an AUX-capable fr build from an older one, so
+    # A paradigm name cannot tell an AUX-capable fr, vi or pr build from an older one, so
     # capability-gated specs need the connected firmware's IDN to advertise them.
     cmds = {
         code: spec

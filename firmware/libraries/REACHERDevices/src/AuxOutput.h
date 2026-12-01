@@ -25,7 +25,8 @@ static constexpr uint8_t AUX_MODE_BLOCK       = 1;
 enum class AuxOutcome : uint8_t {
   FIRED,       ///< Pulse started (SHOCK)
   OMITTED,     ///< Draw said no (SHOCK_OMITTED)
-  SUPPRESSED   ///< Test context with test-fire off; no draw (SHOCK_SUPPRESSED)
+  SUPPRESSED,  ///< Test context with test-fire off; no draw (SHOCK_SUPPRESSED)
+  PULSE_ACTIVE ///< A pulse is already HIGH; no draw (SHOCK_SUPPRESSED, reason pulse_active)
 };
 
 /// @brief TTL output driven HIGH for the pulse width. Intensity is set on the box.
@@ -37,6 +38,9 @@ public:
   explicit Aux(int8_t pin);
 
   /// @brief Run the draw for one reward and start a pulse if it says shock.
+  ///
+  /// A pulse already HIGH is never extended: the reward makes no draw, so the
+  /// PRNG and the block counters stay where they were.
   /// @param testCtx True in test mode or with no session (TEST_CHAIN)
   AuxOutcome Fire(uint32_t now, bool testCtx);
 

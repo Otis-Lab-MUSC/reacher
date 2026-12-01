@@ -8,6 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Shock output (AUX) for the Mega `vi` and `pr` sketches: the 14xx AUX commands are offered for
+  exactly `fr`, `vi` and `pr` (never a `_lite` board, omission or pavlovian), still only to firmware
+  whose IDN advertises `caps: "aux"`, so a board flashed with older `vi` or `pr` firmware gets none.
+  The simulator carries AUX for the same three paradigms. Shock in VI/PR was a missed requirement
+  for 3.4.0, taken into the release candidate by Josh's exception to the rc rule (feature-complete,
+  data format frozen): VI and PR sessions emit the same `SHOCK`, `SHOCK_OMITTED` and
+  `SHOCK_SUPPRESSED` events FR already logs. **hex rebuilt, untested on a board**
+- Session config advice (warning only, never a refusal) when rewards can land closer together than
+  the shock duration: on FR/PR when an armed lever's timeout is shorter than the shock, and on VI
+  always, since two intervals' windows can meet
+
+### Changed
+- A shock in flight is never extended, in `fr` too: a reward during a pulse makes no draw and logs
+  `SHOCK_SUPPRESSED` with `"reason": "pulse_active"`. The simulator mirrors it draw for draw
+- `AUX_SET_DURATION`/`AUX_SET_ONSET_DELAY` no longer reset the FR/PR press count mid-session
+  (firmware and simulator)
+- The firmware refuses `AUX_ARM` with `AUX_UNCONFIGURED` when reward chain 0 has no AUX step, and
+  refuses any other pin setter that asks for the AUX pin (`PIN_IN_USE_BY_AUX`)
+
 ### Removed
 - The external TTL session-start trigger, end to end: `POST /api/program/{id}/arm-trigger`
   and `/disarm-trigger` (now 404), the `armed` session state, the `EXT_TRIGGER_*` commands

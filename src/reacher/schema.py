@@ -291,8 +291,8 @@ KNOWN_FIRMWARE_GAPS: dict[str, dict[str, Any]] = {
 TWO_PHOTON_CMD_PREFIXES = ("MICROSCOPE_", "SLM_")
 
 # Commands that exist only on the Mega build of a sketch, for a reason other than
-# two-photon hardware. AUX (tail-shock TTL) is Mega fr only, so its absence from
-# fr_lite is expected rather than drift.
+# two-photon hardware. AUX (tail-shock TTL) is on the Mega fr, vi and pr sketches only,
+# so its absence from their _lite twins is expected rather than drift.
 MEGA_ONLY_CMD_PREFIXES = ("AUX_",)
 
 
@@ -322,6 +322,23 @@ def command_refs(path: Path) -> set[str]:
     return set(_CMD_REF_RE.findall(path.read_text()))
 
 
+#: Library dispatchers a sketch opts into by calling them, keyed by the call:
+#: the source file and the command prefix it handles. AuxControl.cpp also names
+#: the pin setters, but only to refuse the AUX pin; ReacherHelpers handles them.
+SKETCH_DISPATCHERS = {"handleAuxCommand(": ("AuxControl.cpp", "AUX_")}
+
+
+def sketch_command_refs(ino: Path) -> set[str]:
+    """Every ``Cmd::NAME`` a sketch handles: its own, plus those of each dispatcher it calls."""
+    text = ino.read_text()
+    refs = set(_CMD_REF_RE.findall(text))
+    lib_src = ino.parent.parent / "libraries" / "REACHERDevices" / "src"
+    for call, (source, prefix) in SKETCH_DISPATCHERS.items():
+        if call in text:
+            refs |= {name for name in command_refs(lib_src / source) if name.startswith(prefix)}
+    return refs
+
+
 @dataclass(frozen=True)
 class Sketch:
     """One Arduino sketch directory in the firmware tree."""
@@ -339,7 +356,7 @@ class Sketch:
             "lite": self.lite,
             "base": self.base,
             "path": str(self.path.relative_to(root)),
-            "cmd_refs": sorted(command_refs(self.path)),
+            "cmd_refs": sorted(sketch_command_refs(self.path)),
         }
 
 
@@ -625,7 +642,7 @@ def firmware_section(root: Optional[Path]) -> dict[str, Any]:
         "device_classes": sorted(
             p.stem for p in lib_src.glob("*.h")
             if p.stem not in {
-                "Commands", "Pins", "Scheduler", "Trigger", "Action", "ReacherHelpers", "Device",
+                "Commands", "Pins", "Scheduler", "Trigger", "Action", "ReacherHelpers", "Device", "AuxControl",
             }
         ),
         "device_names": device_namespaces(firmware_root),

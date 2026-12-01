@@ -27,7 +27,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
-from .commands import LITE_CAPABLE_PARADIGMS
+from .commands import AUX_PARADIGMS, LITE_CAPABLE_PARADIGMS
 from .simulated_subject import SimulatedSubject, SubjectProfile
 
 logger = logging.getLogger(__name__)
@@ -103,7 +103,7 @@ _ARM_COMMANDS = {
 MAX_PAVLOV_TRIALS = 128  # PavlovianScheduler.h
 MAX_CHAIN_STEPS = 6  # Action.h
 
-# AUX TTL output (Mega fr only): Pins.h PIN_AUX and AuxOutput.h clamps.
+# AUX TTL output (Mega fr, vi and pr): Pins.h PIN_AUX and AuxOutput.h clamps.
 PIN_AUX = 22
 PIN_SLM_TS = 11  # Pins.h
 PIN_MICROSCOPE_TRIG = 9  # Pins.h
@@ -486,8 +486,8 @@ class FirmwareSimulator:
 
     @property
     def _has_aux(self) -> bool:
-        """Only the Mega fr sketch carries AUX; fr_lite and the others never do."""
-        return self.paradigm == "fr"
+        """Only the Mega fr, vi and pr sketches carry AUX; every _lite, omission and pavlovian never do."""
+        return self.paradigm in AUX_PARADIGMS
 
     @property
     def lever_rh_timeout(self) -> int:
@@ -537,9 +537,11 @@ class FirmwareSimulator:
         elif cmd == 103:  # TEST_CHAIN
             self._send_test_chain()
         elif cmd == 104:  # TEST_MODE
-            # Scheduler::SetTestMode ignores the request during a session.
+            # Scheduler::SetTestMode ignores the request during a session; either way
+            # out of one, it drops an AUX pulse in flight.
             if not self._running:
                 self._test_mode = bool(cmd_data.get("enable"))
+                self._aux_force_off()
         elif 1400 <= cmd <= 1499:
             if self._has_aux:
                 self._handle_aux(cmd, cmd_data)
@@ -559,7 +561,10 @@ class FirmwareSimulator:
             self._saved_arm_state = None  # a deliberate arm change beats a restart's restore
         elif cmd in _PIN_COMMANDS:
             device = _PIN_COMMANDS[cmd]
-            self._pins[device] = _clamp(cmd_data.get("pin"), 2, 53)
+            pin = _clamp(cmd_data.get("pin"), 2, 53)
+            if self._aux_pin_refused(cmd, pin):
+                return
+            self._pins[device] = pin
             # Device::SetPin disarms an armed device while it moves the pin.
             setattr(self, _ARM_ATTR[device], False)
             self._saved_arm_state = None
@@ -743,6 +748,9 @@ class FirmwareSimulator:
             if not self._aux_configured:
                 self._aux_unconfigured_error(1401)
                 return
+            if not any(step.target == "AUX" for step in self._chains[0]):
+                self._aux_unconfigured_error(1401, "AUX step missing from the reward chain")
+                return
             self._aux_pending_gen += 1  # Scheduler::ClearPendingFor(AUX)
             self.aux_armed = True
         elif cmd == 1400:
@@ -753,14 +761,16 @@ class FirmwareSimulator:
             if not self._aux_configured:
                 self._aux_unconfigured_error(1403)
                 return
+            # Aux::Test: one pulse now, armed or not.
+            self.aux_pulse_end = self._clock + self.aux_duration
             self._send({"level": "000", "device": "AUX_1", "param": "test", "value": "FIRED"})
         elif cmd == 1472:
             self.aux_duration = _clamp(cmd_data.get("duration"), 1, AUX_MAX_DURATION)
-            self._reconfigure()
+            self._aux_patch_step()
             self._aux_ack("duration", self.aux_duration)
         elif cmd == 1477:
             self.aux_onset_delay = min(_uint32(cmd_data.get("delay")), AUX_MAX_ONSET_DELAY)
-            self._reconfigure()
+            self._aux_patch_step()
             self._aux_ack("onset_delay", self.aux_onset_delay)
         elif cmd == 1480:
             self.aux_mode = min(_uint32(cmd_data.get("mode")), AUX_MODE_BLOCK)
@@ -803,16 +813,37 @@ class FirmwareSimulator:
             self.aux_pin = pin
             self._aux_ack("pin", self.aux_pin)
 
-    def _aux_unconfigured_error(self, command: int) -> None:
+    def _aux_unconfigured_error(
+        self, command: int, desc: str = "AUX not configured: set duration (and block N in block mode) first"
+    ) -> None:
+        """AuxControl's level-006 refusal of an arm or test-fire."""
+        self._send({"level": "006", "device": "AUX", "error_code": "AUX_UNCONFIGURED", "command": command, "desc": desc})
+
+    def _aux_patch_step(self) -> None:
+        """AuxControl patchAuxStep(): rewrite the AUX step's timing without rebuilding chain 0."""
+        steps = self._chains[0]
+        for i, step in enumerate(steps):
+            if step.target == "AUX":
+                steps[i] = _Step("activate", "AUX", None, self.aux_onset_delay, self.aux_duration)
+
+    def _aux_pin_refused(self, command: int, pin: int) -> bool:
+        """AuxControl refusePinTakenByAux(): a pin setter may not take the AUX pin."""
+        if not self._has_aux or pin != self.aux_pin:
+            return False
         self._send({
-            "level": "006", "device": "AUX", "error_code": "AUX_UNCONFIGURED", "command": command,
-            "desc": "AUX not configured: set duration (and block N in block mode) first",
+            "level": "006", "device": "AUX", "error_code": "PIN_IN_USE_BY_AUX", "desc": "Pin in use by AUX",
+            "command": command, "pin": pin,
         })
+        return True
 
     def _aux_reset_session(self) -> None:
         """Aux::ResetSession: reseed (auto if 0) and restart the block."""
         self.aux_effective_seed = self.aux_seed or (self._aux_seed_rng.getrandbits(32) | 1)
         self._aux_draw.reset(self.aux_effective_seed, self.aux_block_k, self.aux_block_n)
+
+    def _aux_pulse_active(self, now: int) -> bool:
+        """Aux's ``active`` flag: the pin stays HIGH through the pulse's last tick."""
+        return self.aux_pulse_end is not None and now <= self.aux_pulse_end
 
     def _aux_fire(self, now: int) -> None:
         """Scheduler::ExecuteAction for the AUX step: draw, then log the outcome."""
@@ -820,8 +851,13 @@ class FirmwareSimulator:
             return
         test_ctx = self._test_mode or not self._running
         end = now
+        reason = {}
         if test_ctx and not self.aux_test_fire:
             event = "SHOCK_SUPPRESSED"  # no draw: the PRNG stream is untouched
+        elif self._aux_pulse_active(now):
+            # Aux::Fire never extends a pulse in flight, and makes no draw for it.
+            event = "SHOCK_SUPPRESSED"
+            reason = {"reason": "pulse_active"}
         else:
             draw = self._aux_draw
             shock = draw.draw_block() if self.aux_mode == AUX_MODE_BLOCK else draw.draw_independent(
@@ -833,7 +869,7 @@ class FirmwareSimulator:
                 self.aux_pulse_end = end if self.aux_duration > 0 else None
         self._send({
             "level": "007", "device": "AUX_1", "pin": self.aux_pin,
-            "event": event, "start_timestamp": now, "end_timestamp": end,
+            "event": event, "start_timestamp": now, "end_timestamp": end, **reason,
         })
 
     def _clamp_delay(self, value) -> int:
@@ -1053,6 +1089,7 @@ class FirmwareSimulator:
         self._scheduler_start()
         self._reconfigure()  # fr.ino StartSession(): ReconfigureChain() after Scheduler::StartSession()
         self._test_mode = False  # Scheduler::StartSession clears test mode
+        self._aux_force_off()  # ... and drops a test pulse, whose end is on the old clock
         if self._has_aux:
             self._aux_reset_session()
         self._send_session_config()

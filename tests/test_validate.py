@@ -673,3 +673,53 @@ class TestHappyPath:
         result = run_validation(req)
         assert result.valid is True
         assert result.warnings == []
+
+
+
+# ---------------------------------------------------------------------------
+# Shock (AUX) overlap advice: never an error, only a warning
+# ---------------------------------------------------------------------------
+
+def _shock_hw(timeout: int, duration: int = 500, armed: bool = True) -> dict:
+    hw = _lever_pump_ok()
+    hw["rhLever"]["timeout"] = timeout
+    hw["aux"] = {"armed": armed, "duration": duration, "onsetDelay": 1000}
+    return hw
+
+
+def _shock_advice(result) -> list:
+    return [w for w in result.warnings if w.field == "hardwareUi.aux.duration"]
+
+
+@pytest.mark.parametrize("paradigm", ["fr", "pr"])
+def test_shock_longer_than_the_lever_timeout_is_advised_not_refused(paradigm):
+    settings = {"ratio": 1, "step": 1}
+    result = run_validation(_req(paradigm=paradigm, paradigmSettings=settings, hardwareUi=_shock_hw(timeout=200)))
+    advice = _shock_advice(result)
+    assert [w.severity for w in advice] == ["warning"]
+    assert "SHOCK_SUPPRESSED" in advice[0].message
+    assert result.valid is True
+
+
+@pytest.mark.parametrize("paradigm", ["fr", "pr"])
+def test_lever_timeout_at_least_the_shock_needs_no_advice(paradigm):
+    """The onset delay does not count: every shock is delayed by the same amount."""
+    result = run_validation(_req(paradigm=paradigm, paradigmSettings={"ratio": 1}, hardwareUi=_shock_hw(timeout=500)))
+    assert _shock_advice(result) == []
+
+
+def test_vi_shock_is_advised_whatever_the_interval():
+    """Two VI windows can meet across an interval boundary, so rewards can be milliseconds apart."""
+    req = _req(paradigm="vi", paradigmSettings={"interval": 60000}, hardwareUi=_shock_hw(timeout=0))
+    assert [w.severity for w in _shock_advice(run_validation(req))] == ["warning"]
+
+
+@pytest.mark.parametrize("paradigm", ["omission", "fr_lite", "vi_lite"])
+def test_no_shock_advice_where_there_is_no_shock_output(paradigm):
+    req = _req(paradigm=paradigm, paradigmSettings={"ratio": 1, "interval": 30000}, hardwareUi=_shock_hw(timeout=0))
+    assert _shock_advice(run_validation(req)) == []
+
+
+def test_no_shock_advice_while_the_shock_is_disarmed():
+    req = _req(paradigm="fr", paradigmSettings={"ratio": 1}, hardwareUi=_shock_hw(timeout=0, armed=False))
+    assert _shock_advice(run_validation(req)) == []

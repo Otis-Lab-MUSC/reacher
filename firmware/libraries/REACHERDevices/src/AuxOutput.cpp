@@ -28,6 +28,7 @@ Aux::Aux(int8_t pin)
 
 AuxOutcome Aux::Fire(uint32_t now, bool testCtx) {
   if (testCtx && !testFire) return AuxOutcome::SUPPRESSED;
+  if (active) return AuxOutcome::PULSE_ACTIVE;
   bool shock = (mode == AUX_MODE_BLOCK) ? draw.DrawBlock() : draw.DrawIndependent(probability);
   if (!shock) return AuxOutcome::OMITTED;
   StartPulse(now);

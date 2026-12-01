@@ -23,6 +23,7 @@
 #include <Microscope.h>
 #include <Slm.h>
 #include <AuxOutput.h>
+#include <AuxControl.h>
 #include <Scheduler.h>
 #include <ReacherHelpers.h>
 #include "Config.h"
@@ -83,8 +84,6 @@ void ParseCommands();
 void StartSession();
 void EndSession();
 void ReconfigureChain();
-void appendAuxStep();
-void auxUnconfiguredError(int command);
 void SendIdentification();
 
 ISR(PCINT0_vect) { if (Slm::instance) Slm::instance->HandlePCINT(); }
@@ -133,7 +132,7 @@ void setup() {
   scheduler.SetTimeoutInterval(TIMEOUT_INTERVAL);
   scheduler.SetTimeoutMode(TIMEOUT_MODE);
   configureFixedRatio(scheduler, cue, cue2, *activePump, laser, 1, DeviceType::LEVER_RH, activePumpTarget);
-  appendAuxStep();  // TEST_CHAIN before the first session must reach AUX (and be suppressed)
+  appendAuxStep(scheduler, aux);  // TEST_CHAIN before the first session must reach AUX (and be suppressed)
 
   SendIdentification();
   wdt_enable(WDTO_8S);
@@ -154,8 +153,7 @@ void loop() {
   if (sessionEndPending && (int32_t)(millis() - SESSION_END_TIMESTAMP) >= SCOPE_DRAIN_MS) {
     armToggleDevices(devices, false);
     slm.ArmToggle(false);
-    aux.ArmToggle(false);  // AUX is not in DeviceSet
-    aux.SetTestFire(false);  // the test-fire opt-in never outlives the session it was given for
+    auxSessionDrained(aux);
     sessionEndPending = false;
   }
 
@@ -207,22 +205,9 @@ void ReconfigureChain() {
     Trigger* t1 = scheduler.GetTrigger(1);
     if (t1) t1->enabled = false;
   }
-  appendAuxStep();
-}
-
-// AUX is the last step of reward chain 0, appended after configureFixedRatio
-// and the steps[0..3] offset patch so those fixed indices are untouched.
-// Config.h stays byte-identical with fr_lite.
-void appendAuxStep() {
-  Chain* c0 = scheduler.GetChain(0);
-  if (c0 && c0->numSteps < MAX_CHAIN_STEPS) {
-    Action& a = c0->steps[c0->numSteps++];
-    a.type = ActionType::ACTIVATE_DEVICE;
-    a.target = DeviceType::AUX;
-    a.sourceFilter = DeviceType::NONE;
-    a.offsetMs = aux.OnsetDelay();
-    a.param = aux.Duration();
-  }
+  // AUX is the last step of reward chain 0, after the steps[0..3] patch, so those
+  // fixed indices are untouched and Config.h stays byte-identical with fr_lite.
+  appendAuxStep(scheduler, aux);
 }
 
 void StartSession() {
@@ -265,19 +250,12 @@ void EndSession() {
   Serial.println('}');
 }
 
-void auxUnconfiguredError(int command) {
-  Serial.print(F("{\"level\":\"006\",\"device\":\"AUX\",\"error_code\":\"AUX_UNCONFIGURED\",\"command\":"));
-  Serial.print(command);
-  Serial.print(F(",\"desc\":\"AUX not configured: set duration (and block N in block mode) first\"}"));
-  Serial.println();
-}
-
-// Pin 13 drives the onboard LED (see Pins.h), so it is never a valid AUX output.
-bool auxPinConflicts(uint8_t p) {
-  if (p == 13) return true;
-  return p == rLever.Pin() || p == lLever.Pin() || p == cue.Pin() || p == cue2.Pin() ||
-         p == pump.Pin() || p == pump2.Pin() || p == lickCircuit.Pin() || p == laser.Pin() ||
-         p == microscope.TriggerPin() || p == microscope.TimestampPin() || p == slm.TimestampPin();
+// Every other device's pin: AUX_SET_PIN refuses these.
+bool handleAux(int command, JsonDocument& json) {
+  const int8_t taken[] = { rLever.Pin(), lLever.Pin(), cue.Pin(), cue2.Pin(), pump.Pin(), pump2.Pin(),
+                           lickCircuit.Pin(), laser.Pin(), microscope.TriggerPin(), microscope.TimestampPin(),
+                           slm.TimestampPin() };
+  return handleAuxCommand(scheduler, aux, command, json, taken, sizeof(taken));
 }
 
 void ParseCommands() {
@@ -291,6 +269,7 @@ void ParseCommands() {
     buf[len] = '\0';
 
     if (len >= 5 && memcmp(buf, "*IDN?", 5) == 0) {
+      aux.ForceOff();
       SendIdentification();
       return;
     }
@@ -307,6 +286,7 @@ void ParseCommands() {
 
     if (!inputJson["cmd"].isNull()) {
       int command = inputJson["cmd"];
+      if (refusePinTakenByAux(aux, command, inputJson)) return;
 
       if (handleCommonDeviceCommand(devices, command, inputJson)) {
         // Update local shadow variables and reconfigure chain for duration changes
@@ -396,13 +376,11 @@ void ParseCommands() {
             if (!sessionEndPending) { EndSession(); sessionEndPending = true; }
             break;
           case Cmd::IDENTIFY:
-            aux.ForceOff();
             if (!scheduler.IsSessionActive()) {
               armToggleDevices(devices, false);
               slm.ArmToggle(false);
-              aux.ArmToggle(false);
-              aux.SetTestFire(false);
             }
+            auxIdentify(aux, scheduler.IsSessionActive());
             SendIdentification(); break;
           case Cmd::TEST_CHAIN:
             scheduler.TestChain(millis());
@@ -463,62 +441,8 @@ void ParseCommands() {
             slm.SetLaserDuration((uint32_t)inputJson["duration"]);
             logParamChange(F("SLM"), F("duration"), slm.LaserDuration()); break;
 
-          // AUX TTL output (Mega only). Setters ack the effective (clamped) value.
-          case Cmd::AUX_ARM:
-            if (!aux.Configured()) { auxUnconfiguredError(command); break; }
-            scheduler.ClearPendingFor(DeviceType::AUX);
-            aux.ArmToggle(true); break;
-          case Cmd::AUX_DISARM:  // drop a pulse in flight and any queued onset
-            scheduler.ClearPendingFor(DeviceType::AUX);
-            aux.ForceOff(); aux.ArmToggle(false); break;
-          case Cmd::AUX_TEST:
-            if (!aux.Configured()) { auxUnconfiguredError(command); break; }
-            aux.Test(millis());
-            logParamChange(F("AUX_1"), F("test"), F("FIRED")); break;
-          case Cmd::AUX_SET_DURATION:
-            aux.SetDuration((uint32_t)inputJson["duration"]); ReconfigureChain();
-            logParamChange(F("AUX"), F("duration"), aux.Duration()); break;
-          case Cmd::AUX_SET_ONSET_DELAY:
-            aux.SetOnsetDelay((uint32_t)inputJson["delay"]); ReconfigureChain();
-            logParamChange(F("AUX"), F("onset_delay"), aux.OnsetDelay()); break;
-          case Cmd::AUX_SET_PIN: {
-            uint32_t p = inputJson["pin"] | 22;
-            if (p < 2) p = 2;
-            if (p > 53) p = 53;
-            if (auxPinConflicts(p)) {
-              Serial.print(F("{\"level\":\"006\",\"device\":\"AUX\",\"error_code\":\"AUX_PIN_CONFLICT\",\"desc\":\"AUX pin in use by another device\",\"command\":1476,\"pin\":"));
-              Serial.print(p);
-              Serial.println('}');
-              break;
-            }
-            scheduler.ClearPendingFor(DeviceType::AUX);
-            aux.SetPin((int8_t)p); break;
-          }
-          case Cmd::AUX_SET_MODE:
-            aux.SetMode((uint32_t)inputJson["mode"]);
-            logParamChange(F("AUX"), F("mode"), (uint32_t)aux.Mode()); break;
-          case Cmd::AUX_SET_PROBABILITY:
-            aux.SetProbability((uint32_t)inputJson["probability"]);
-            logParamChange(F("AUX"), F("probability"), (uint32_t)aux.Probability()); break;
-          case Cmd::AUX_SET_BLOCK_K:
-            aux.SetBlockK((uint32_t)inputJson["k"]);
-            logParamChange(F("AUX"), F("block_k"), (uint32_t)aux.BlockK()); break;
-          case Cmd::AUX_SET_BLOCK_N:
-            if (aux.SetBlockN((uint32_t)inputJson["n"])) {
-              logParamChange(F("AUX"), F("block_k"), (uint32_t)aux.BlockK());
-            }
-            logParamChange(F("AUX"), F("block_n"), (uint32_t)aux.BlockN()); break;
-          case Cmd::AUX_SET_SEED:
-            aux.SetSeed((uint32_t)inputJson["seed"]);
-            logParamChange(F("AUX"), F("seed"), aux.Seed()); break;
-          case Cmd::AUX_SET_TEST_FIRE: {
-            bool enable = inputJson["enable"] | false;
-            aux.SetTestFire(enable);
-            logParamChange(F("AUX"), F("test_fire"), aux.TestFire()); break;
-          }
-
           default:
-            logUnknownCommand(command);
+            if (!handleAux(command, inputJson)) logUnknownCommand(command);
             break;
         }
       }

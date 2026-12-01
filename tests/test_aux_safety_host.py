@@ -106,34 +106,47 @@ def test_identify_without_aux_adds_no_row(reacher):
     assert not any(e["device"] == "AUX" for e in reacher.get_hardware_settings())
 
 
-def _command_request(instance, port="SIM1"):
-    info = SimpleNamespace(paradigm="fr", instance=instance, state="connected", board="mega", port=port)
+#: The Mega sketches that carry AUX, with the IDN each sends.
+AUX_IDN = {
+    "fr": IDN_FR_AUX,
+    "vi": {**IDN_FR_AUX, "sketch": "vi.ino", "schedule": "VARIABLE_INTERVAL"},
+    "pr": {**IDN_FR_AUX, "sketch": "pr.ino", "schedule": "PROGRESSIVE_RATIO"},
+}
+
+
+def _command_request(instance, port="SIM1", paradigm="fr"):
+    info = SimpleNamespace(paradigm=paradigm, instance=instance, state="connected", board="mega", port=port)
     sm = SimpleNamespace(get_session=lambda _sid: info)
     return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(session_manager=sm)))
 
 
-async def test_command_rejects_aux_without_cap(reacher):
-    reacher.update_firmware_information(dict(IDN_FR_OLD))
+@pytest.mark.parametrize("paradigm", sorted(AUX_IDN))
+async def test_command_rejects_aux_without_cap(reacher, paradigm):
+    reacher.update_firmware_information({k: v for k, v in AUX_IDN[paradigm].items() if k != "caps"})
     reacher.send_command = Mock()
     with pytest.raises(HTTPException) as exc:
-        await send_command("rejects-nocap", CommandRequest(code=AUX_ARM), _command_request(reacher))
+        await send_command("rejects-nocap", CommandRequest(code=AUX_ARM), _command_request(reacher, paradigm=paradigm))
     assert exc.value.status_code == 422
     assert exc.value.detail == {"error": "firmware_lacks_cap", "cap": "aux"}
     reacher.send_command.assert_not_called()
 
 
-async def test_command_allows_aux_with_cap(reacher):
-    reacher.update_firmware_information(dict(IDN_FR_AUX))
+@pytest.mark.parametrize("paradigm", sorted(AUX_IDN))
+async def test_command_allows_aux_with_cap(reacher, paradigm):
+    reacher.update_firmware_information(dict(AUX_IDN[paradigm]))
     reacher.send_command = Mock()
-    await send_command("allows-cap", CommandRequest(code=AUX_ARM), _command_request(reacher))
+    await send_command("allows-cap", CommandRequest(code=AUX_ARM), _command_request(reacher, paradigm=paradigm))
     reacher.send_command.assert_called_once_with(AUX_ARM, None)
 
 
-async def test_command_rejects_aux_pin_onto_other_component(reacher):
-    reacher.update_firmware_information(dict(IDN_FR_AUX))
+@pytest.mark.parametrize("paradigm", sorted(AUX_IDN))
+async def test_command_rejects_aux_pin_onto_other_component(reacher, paradigm):
+    reacher.update_firmware_information(dict(AUX_IDN[paradigm]))
     reacher.send_command = Mock()
     with pytest.raises(HTTPException) as exc:
-        await send_command("conflict-default", CommandRequest(code=AUX_SET_PIN, value=4), _command_request(reacher))
+        await send_command(
+            "conflict-default", CommandRequest(code=AUX_SET_PIN, value=4), _command_request(reacher, paradigm=paradigm)
+        )
     assert exc.value.status_code == 422
     assert exc.value.detail == {"error": "pin_conflict", "pin": 4, "component": "pump"}
     reacher.send_command.assert_not_called()
