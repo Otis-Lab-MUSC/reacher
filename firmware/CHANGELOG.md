@@ -8,6 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Shock output (AUX) in `vi` and `pr`** (Mega only). Both sketches now construct `Aux` on `PIN_AUX`, register it with the scheduler, advertise `"caps":"aux"` in the IDN line, report the level-`000` AUX config line at session start, and append the AUX step as the last step of reward chain 0 on every path that rebuilds it (setup, `ReconfigureChain()`, `StartSession()`, mid-session `SET_VI_INTERVAL (204)`). A shock follows rewarded presses only, as in `fr`. `omission`, `pavlovian` and every `_lite` sketch carry no shock. Shock in VI/PR was a missed requirement for 3.4.0, taken into the release candidate by Josh's exception to the rc rule
+- `AuxControl.{h,cpp}`: the AUX command handler (1400–1485), the pin-conflict check (takes the sketch's other pins as an argument), `appendAuxStep()` and the IDENTIFY and post-session lines, shared by `fr`, `vi` and `pr`
+- Every other pin setter (`*_SET_PIN` x76, `MICROSCOPE_SET_TRIG_PIN`, `SLM_SET_PIN`) refuses the AUX pin with a level-`006` `PIN_IN_USE_BY_AUX` line
+
+### Changed
+- **A shock in flight is never extended** (`fr`, `vi`, `pr`). A reward whose AUX step runs while the pulse is HIGH makes no draw (the PRNG and the block counters do not move) and logs `SHOCK_SUPPRESSED` with an added `"reason":"pulse_active"`. Before, the pulse restarted, so rewards closer together than the shock duration merged into one longer shock. `fr` changes too and needs its shock rows re-benched
+- `AUX_SET_DURATION (1472)` and `AUX_SET_ONSET_DELAY (1477)` patch the AUX step in place instead of calling `ReconfigureChain()`, which zeroed `pressCount` on `fr` and `pr` mid-session
+- `appendAuxStep()` returns whether the step fit, and `AUX_ARM (1401)` is refused with a level-`006` `AUX_UNCONFIGURED` line ("AUX step missing from the reward chain") while chain 0 holds no AUX step
+- `AUX_TEST (1403)` is refused while a pulse is on (from a test or a reward) with a level-`006` `AUX_PULSE_ACTIVE` line; the pulse keeps its end. Before, the test restarted the pulse and the shock ran longer
+- The raw `*IDN?` query, `TEST_MODE` turned on as well as off, and `SESSION_START` (which ends test mode) force the AUX output LOW, so a test pulse never runs into a session
+- **`AUX_TEST (1403)` is refused during a session, paused included** (`fr`, `vi`, `pr`), with the single line `{"level":"006","device":"AUX","error_code":"AUX_SESSION_ACTIVE","command":1403,"desc":"Session running: test refused"}`. A test shock reached the animal with no `SHOCK` event in the session data. The check runs after the unconfigured check and before the pulse check
+- **The AUX line rests LOW at least 10 ms between pulses** (`AUX_MIN_GAP_MS` in `AuxOutput.h`). A pulse counts as on until 10 ms after the pin last went LOW, whether it reached its end or was forced off. A reward in that gap makes no draw and logs `SHOCK_SUPPRESSED` with `"reason":"pulse_active"`; `AUX_TEST` in it is refused with `AUX_PULSE_ACTIVE`. Before, a reward 1 ms after a shock ended started the next one, and a box that switches on the TTL level saw one shock about twice the set length
+- Test-fire is cleared at `SESSION_END` rather than 200 ms later at the end of the drain, so `TEST_CHAIN` or `TEST_MODE` plus a press inside the drain no longer gives a real shock. The drain still disarms AUX and clears test-fire again
+
 ### Removed
 - **External TTL session-start trigger.** Deleted `ExternalTrigger.{h,cpp}`, `PIN_EXT_TRIGGER` (`Pins.h`), the `EXT_TRIGGER_DISARM (1200)` / `EXT_TRIGGER_ARM (1201)` / `EXT_TRIGGER_SET_PIN (1276)` commands (`Commands.h`; codes left unassigned, nothing renumbered), and the arm/consume/disarm wiring in `fr`/`pr`/`vi`/`omission`/`pavlovian`. `StartSession()` no longer takes an `external` flag and the level-`007` CONTROLLER `START` event no longer carries a `"source"` field (now identical to the `_lite` twins). The microscope trigger *output* pulse is unchanged. Shipped hex must be rebuilt (`bash firmware/compile.sh`).
 

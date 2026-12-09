@@ -8,6 +8,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Shock output (AUX) for the Mega `vi` and `pr` sketches: the 14xx AUX commands are offered for
+  exactly `fr`, `vi` and `pr` (never a `_lite` board, omission or pavlovian), still only to firmware
+  whose IDN advertises `caps: "aux"`, so a board flashed with older `vi` or `pr` firmware gets none.
+  The simulator carries AUX for the same three paradigms. Shock in VI/PR was a missed requirement
+  for 3.4.0, taken into the release candidate by Josh's exception to the rc rule (feature-complete,
+  data format frozen): VI and PR sessions emit the same `SHOCK`, `SHOCK_OMITTED` and
+  `SHOCK_SUPPRESSED` events FR already logs. **hex rebuilt, untested on a board**
+- Session config advice (warning only, never a refusal) when rewards can land closer together than
+  the shock duration: on FR/PR when an armed lever's timeout is shorter than the shock, and on VI
+  always, since two intervals' windows can meet
+
+### Changed
+- A shock in flight is never extended, in `fr` too: a reward during a pulse makes no draw and logs
+  `SHOCK_SUPPRESSED` with `"reason": "pulse_active"`. The simulator mirrors it draw for draw
+- `AUX_SET_DURATION`/`AUX_SET_ONSET_DELAY` no longer reset the FR/PR press count mid-session
+  (firmware and simulator)
+- The firmware refuses `AUX_ARM` with `AUX_UNCONFIGURED` when reward chain 0 has no AUX step, and
+  refuses any other pin setter that asks for the AUX pin (`PIN_IN_USE_BY_AUX`)
+- `AUX_TEST` is refused while a shock is on (a test pulse or a reward's): the firmware and the
+  simulator answer a level-`006` `AUX_PULSE_ACTIVE` line and the pulse keeps its end, where before
+  the pulse restarted and the shock ran longer
+- `AUX_TEST` is refused during a session, paused included, with a level-`006` `AUX_SESSION_ACTIVE`
+  line (firmware and simulator): a test shock reached the animal with no `SHOCK` event in the data
+- The shock line rests LOW at least 10 ms between two pulses, counted from when it last went LOW
+  (pulse end or forced off). A reward in that gap logs `SHOCK_SUPPRESSED` (`pulse_active`) with no
+  draw, and `AUX_TEST` in it is refused with `AUX_PULSE_ACTIVE` (firmware and simulator)
+- The firmware clears test-fire at `SESSION_END` instead of at the end of the 200 ms drain, so a
+  `TEST_CHAIN` or test-mode press inside the drain no longer shocks
+- When the board refuses a pin setter with `PIN_IN_USE_BY_AUX`, the host puts back the pin it showed
+  before the send (or stops showing one it never knew) and logs a warning naming the device and the
+  refused pin. A saved pin override replayed at connect is still counted as replayed, because the
+  replay cannot see the board's answer; that warning is what names the override that did not apply
+- CI fails, rather than skips, the native firmware tests when the ArduinoJson source or a host C++
+  compiler is missing
+
+### Fixed
+- Simulator: pausing a session drops a shock in flight, as `Scheduler::SetPaused` does, so a
+  reward after the resume shocks where the board shocks
+- Simulator: outside a session a shock pulse is timed on wall time (session time in a session, in
+  both realtime and fast modes). Before, the clock stood still between sessions, so after one
+  `AUX_TEST` every later test was refused and a second `TEST_CHAIN` was suppressed. The 10 ms rest
+  after a pulse cut by `SESSION_START` or `SESSION_END` carries over onto the other clock
+
 ### Removed
 - The external TTL session-start trigger, end to end: `POST /api/program/{id}/arm-trigger`
   and `/disarm-trigger` (now 404), the `armed` session state, the `EXT_TRIGGER_*` commands

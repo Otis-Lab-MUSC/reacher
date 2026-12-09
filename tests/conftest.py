@@ -13,13 +13,33 @@ from reacher import diagnostics
 
 _LABRYNTH_MISSING = "labrynth checkout not found"
 
+#: Skip reasons that must fail on CI, each with the explanation the failure carries.
+_CI_FORBIDDEN_SKIPS = {
+    _LABRYNTH_MISSING: (
+        "labrynth sibling checkout is missing in CI — this parity test would have been "
+        "skipped and reported as passing. Check out Otis-Lab-MUSC/labrynth as a sibling "
+        "of the reacher checkout."
+    ),
+    # The native firmware suites (shock safety, golden traces, end-session outputs) skip
+    # without either; CI must build them, not report them green unrun.
+    "ArduinoJson source not found": (
+        "native firmware tests cannot run in CI without the ArduinoJson source — they would "
+        "have been skipped and reported as passing. Set ARDUINOJSON_SRC."
+    ),
+    "no host c++ compiler": (
+        "native firmware tests cannot run in CI without a host C++ compiler — they would "
+        "have been skipped and reported as passing. Install one or set REACHER_HOST_CXX."
+    ),
+}
+
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """Fail, rather than skip, a cross-repo parity test on CI with no labrynth checkout.
+    """Fail, rather than skip, a test on CI whose skip would hide an unverified contract.
 
-    A skip there would leave the frontend contract unverified while the run
-    still reports green.
+    That is a cross-repo parity test with no labrynth checkout, and a native firmware
+    test with no ArduinoJson source or host compiler. A skip there would leave the
+    contract unverified while the run still reports green.
     """
     outcome = yield
     report = outcome.get_result()
@@ -27,14 +47,11 @@ def pytest_runtest_makereport(item, call):
         return
     longrepr = report.longrepr
     reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
-    if _LABRYNTH_MISSING not in reason:
+    explanation = next((text for marker, text in _CI_FORBIDDEN_SKIPS.items() if marker in reason), None)
+    if explanation is None:
         return
     report.outcome = "failed"
-    report.longrepr = (
-        "labrynth sibling checkout is missing in CI — this parity test would have been "
-        "skipped and reported as passing. Check out Otis-Lab-MUSC/labrynth as a sibling "
-        f"of the reacher checkout.\n\nOriginal skip: {reason}"
-    )
+    report.longrepr = f"{explanation}\n\nOriginal skip: {reason}"
 
 
 @pytest.fixture(autouse=True)

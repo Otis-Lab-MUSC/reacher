@@ -55,7 +55,12 @@ HARNESS = NATIVE / "trace_harness.cpp"
 DEBOUNCE_MS = 21
 
 #: Fields compared on every level-007 event.
-FIELDS = ("device", "event", "class", "orientation", "pin", "timestamp", "start_timestamp", "end_timestamp")
+FIELDS = (
+    "device", "event", "class", "orientation", "pin", "timestamp", "start_timestamp", "end_timestamp", "reason",
+)
+
+#: The Mega sketches that carry the AUX output.
+AUX_SKETCHES = ("fr", "vi", "pr")
 
 #: Outputs that drive hardware, as the harness reports them.
 OUTPUTS = ("cue", "cue2", "pump", "pump2", "laser", "aux")
@@ -96,6 +101,28 @@ _FR_DEVICES = [
     {"cmd": 472, "duration": 2000}, {"cmd": 1001}, {"cmd": 1301}, {"cmd": 301},
     {"cmd": 401}, {"cmd": 501},
 ]
+
+#: A seeded 800 ms shock on every reward, then armed.
+_AUX_P100 = [{"cmd": 1472, "duration": 800}, {"cmd": 1481, "probability": 100}, {"cmd": 1484, "seed": 12345},
+             {"cmd": 1401}]
+
+#: A seeded 800 ms shock in block mode, 2 of every 5 rewards, then armed.
+_AUX_BLOCK = [
+    {"cmd": 1472, "duration": 800}, {"cmd": 1480, "mode": 1}, {"cmd": 1483, "n": 5}, {"cmd": 1482, "k": 2},
+    {"cmd": 1484, "seed": 12345}, {"cmd": 1401},
+]
+
+#: VI with 1 s intervals and no lever timeout. Firmware and simulator draw the
+#: window start inside each interval from different generators, but both
+#: re-place it on the same interval boundaries, so a press registered on an
+#: interval's last millisecond is rewarded on both. VI_LAST_MS gives the press
+#: time for that, the debounce taken off.
+_VI_EVERY_PRESS = [{"cmd": 1074, "timeout": 0}, {"cmd": 204, "interval": 1000}]
+
+
+def _vi_last_ms(boundary: int) -> int:
+    """The press time that registers on the last millisecond before ``boundary``."""
+    return boundary - 1 - DEBOUNCE_MS
 
 SCRIPTS = {
     # FR2 with cue and pump: ratio counting, an inactive LH press, licks, and a
@@ -163,7 +190,7 @@ SCRIPTS = {
         stop=9500,
         on_at_stop=("cue", "pump"),
     ),
-    # AUX (Mega fr only): a shock on every rewarded press, stopped mid-shock.
+    # AUX (Mega fr, vi and pr): a shock on every rewarded press, stopped mid-shock.
     "fr_aux_shock": Script(
         "fr",
         pre=[*_FR_DEVICES, {"cmd": 1472, "duration": 800}, {"cmd": 1480, "mode": 0},
@@ -172,10 +199,70 @@ SCRIPTS = {
         stop=3300,
         on_at_stop=("aux",),
     ),
+    # VI 1 s, a shock on every reward. SET_VI_INTERVAL mid-session rebuilds chain 0
+    # and the shock must survive it. The interval keeps its value here: see
+    # vi_interval_change for what a new value does.
+    "vi_aux_shock": Script(
+        "vi",
+        pre=[*_FR_DEVICES, *_VI_EVERY_PRESS, *_AUX_P100],
+        cmds=[(1500, {"cmd": 204, "interval": 1000})],
+        presses=[("RH", _vi_last_ms(t), 100) for t in (1000, 2000, 4000, 6000)],
+        stop=6300,
+        on_at_stop=("aux",),
+    ),
+    # SET_VI_INTERVAL to 2 s at 1.5 s: the board re-placed the window at 1 s with the
+    # old interval, so the next boundaries are 2 s, 4 s and 6 s.
+    "vi_interval_change": Script(
+        "vi",
+        pre=[*_FR_DEVICES, *_VI_EVERY_PRESS, *_AUX_P100],
+        cmds=[(1500, {"cmd": 204, "interval": 2000})],
+        presses=[("RH", _vi_last_ms(t), 100) for t in (1000, 2000, 4000, 6000)],
+        stop=6300,
+        on_at_stop=("aux",),
+    ),
+    # PR 1 stepping by 1 with a 300 ms shock. The duration change between the two
+    # presses of the second ratio must not reset the press count.
+    "pr_aux_shock": Script(
+        "pr",
+        pre=[*_FR_DEVICES, {"cmd": 1074, "timeout": 0}, {"cmd": 201, "ratio": 1}, {"cmd": 205, "step": 1},
+             {"cmd": 1472, "duration": 300}, {"cmd": 1481, "probability": 100}, {"cmd": 1484, "seed": 12345},
+             {"cmd": 1401}],
+        cmds=[(3650, {"cmd": 1472, "duration": 400})],
+        presses=[("RH", t, 80) for t in (500, 3500, 3800, 6800, 7100, 7400)],
+        stop=7600,
+        on_at_stop=("aux",),
+    ),
+    # A disarm and re-arm while two shocks wait out their 1 s onset: both queued
+    # draws vanish on the board and in the simulator, so the block streams stay equal.
+    "vi_aux_disarm_during_onset": Script(
+        "vi",
+        pre=[*_FR_DEVICES, *_VI_EVERY_PRESS, *_AUX_BLOCK[:-1], {"cmd": 1472, "duration": 200},
+             {"cmd": 1477, "delay": 1000}, {"cmd": 1401}],
+        cmds=[(2300, {"cmd": 1400}), (2301, {"cmd": 1401})],
+        presses=[("RH", _vi_last_ms(t), 80) for t in range(1000, 13000, 1000)],
+        stop=12500,
+        on_at_stop=("cue",),
+    ),
+    # Rewards 300 ms apart against an 800 ms shock, block 2 of 5: a reward inside
+    # a pulse makes no draw and logs SHOCK_SUPPRESSED with reason pulse_active.
+    "fr_aux_overlap": Script(
+        "fr",
+        pre=[*_FR_DEVICES, *_AUX_BLOCK],
+        presses=[("RH", t, 80) for t in range(500, 6000, 300)],
+        stop=6100,
+        on_at_stop=("cue", "pump"),
+    ),
 }
 
 #: Known firmware/simulator divergences: (script, exact difference).
-DIVERGENCES: dict[str, str] = {}
+DIVERGENCES: dict[str, str] = {
+    "vi_interval_change": (
+        "the simulator places VI windows lazily, at the next press, with the interval current then; "
+        "the board re-places each window on its boundary tick with the interval current at that tick. "
+        "After a mid-session SET_VI_INTERVAL the simulator's boundaries are 1 s, 3 s, 5 s, the board's 1 s, 2 s, 4 s, "
+        "so the presses at 4 s and 6 s reward on the board only"
+    ),
+}
 
 
 def _build(sketch: str, out_dir: Path) -> Path:
@@ -190,7 +277,7 @@ def _build(sketch: str, out_dir: Path) -> Path:
         "-include", str(STUB / "json_fstr.h"),
         f"-I{STUB}", f"-I{LIB_SRC}", f"-I{FIRMWARE / sketch}", f"-I{_arduinojson()}",
         f'-DSKETCH="{FIRMWARE / sketch / (sketch + ".ino")}"',
-        *([MEGA] if mega else []), *(["-DHAS_AUX"] if sketch == "fr" else []),
+        *([MEGA] if mega else []), *(["-DHAS_AUX"] if sketch in AUX_SKETCHES else []),
         str(HARNESS), str(STUB / "stub.cpp"), *sorted(str(p) for p in LIB_SRC.glob("*.cpp")),
         # Sketch-local sources (pavlovian's PavlovianScheduler.cpp); the IDE links them too.
         *sorted(str(p) for p in (FIRMWARE / sketch).glob("*.cpp")),

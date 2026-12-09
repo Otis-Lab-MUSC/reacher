@@ -15,6 +15,11 @@ CONFTEST = Path(__file__).parent / "conftest.py"
 
 LABRYNTH_SKIP = '@pytest.mark.skipif(True, reason="labrynth checkout not found — parity UNVERIFIED")\n'
 OTHER_SKIP = '@pytest.mark.skipif(True, reason="firmware source not present")\n'
+#: The native-firmware suites (AUX, golden traces, end-session outputs) skip with these reasons.
+FIRMWARE_SKIPS = {
+    "arduinojson": '@pytest.mark.skipif(True, reason="ArduinoJson source not found: set ARDUINOJSON_SRC")\n',
+    "compiler": '@pytest.mark.skipif(True, reason="no host c++ compiler: set REACHER_HOST_CXX")\n',
+}
 
 
 @pytest.fixture
@@ -81,6 +86,30 @@ def test_labrynth_skip_stays_skip_when_ci_is_falsy(guard_project, ci_env, pytest
 def test_other_skip_stays_skip_on_ci(guard_project, ci_env, pytester):
     guard_project(OTHER_SKIP)
     ci_env("true")
+
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
+
+    assert result.ret == 0
+    result.assert_outcomes(skipped=1)
+
+
+@pytest.mark.parametrize("missing", sorted(FIRMWARE_SKIPS))
+def test_firmware_skip_fails_on_ci(guard_project, ci_env, pytester, missing):
+    """Without ArduinoJson or a compiler every native shock-safety test would skip and CI would stay green."""
+    guard_project(FIRMWARE_SKIPS[missing])
+    ci_env("true")
+
+    result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
+
+    assert result.ret != 0
+    result.assert_outcomes(errors=1, skipped=0)
+    result.stdout.fnmatch_lines(["*native firmware tests cannot run in CI*"])
+
+
+@pytest.mark.parametrize("missing", sorted(FIRMWARE_SKIPS))
+def test_firmware_skip_stays_skip_without_ci(guard_project, ci_env, pytester, missing):
+    guard_project(FIRMWARE_SKIPS[missing])
+    ci_env(None)
 
     result = pytester.runpytest_inprocess("-p", "no:cacheprovider")
 

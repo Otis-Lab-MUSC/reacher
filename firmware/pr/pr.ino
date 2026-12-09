@@ -22,6 +22,8 @@
 #include <Laser.h>
 #include <Microscope.h>
 #include <Slm.h>
+#include <AuxOutput.h>
+#include <AuxControl.h>
 #include <Scheduler.h>
 #include <ReacherHelpers.h>
 #include "Config.h"
@@ -66,6 +68,7 @@ LickCircuit lickCircuit(PIN_LICK_CIRCUIT);
 Laser       laser(PIN_LASER, LASER_FREQUENCY, LASER_DURATION);
 Microscope  microscope(PIN_MICROSCOPE_TRIG, PIN_MICROSCOPE_TS);
 Slm         slm(PIN_SLM_TS);
+Aux         aux(PIN_AUX);
 
 Scheduler scheduler;
 
@@ -95,7 +98,7 @@ void onLeverRelease(DeviceType source) {
 }
 
 void SendIdentification() {
-  Serial.println(F("{\"level\":\"000\",\"device\":\"CONTROLLER\",\"sketch\":\"pr.ino\",\"version\":\"v3.4.0-rc.2\",\"baud_rate\":115200,\"schedule\":\"PROGRESSIVE_RATIO\"}"));
+  Serial.println(F("{\"level\":\"000\",\"device\":\"CONTROLLER\",\"sketch\":\"pr.ino\",\"version\":\"v3.4.0-rc.2\",\"baud_rate\":115200,\"schedule\":\"PROGRESSIVE_RATIO\",\"caps\":\"aux\"}"));
 }
 
 void setup() {
@@ -117,6 +120,7 @@ void setup() {
   scheduler.RegisterPump2(&pump2);
   scheduler.RegisterLaser(&laser);
   scheduler.RegisterMicroscope(&microscope);
+  scheduler.RegisterAux(&aux);
 
   rLever.SetCallback(onLeverPress);
   rLever.SetReleaseCallback(onLeverRelease);
@@ -129,6 +133,7 @@ void setup() {
   scheduler.SetTimeoutInterval(TIMEOUT_INTERVAL);
   scheduler.SetTimeoutMode(TIMEOUT_MODE);
   configureProgressiveRatio(scheduler, cue, cue2, *activePump, laser, 1, PR_STEP, DeviceType::LEVER_RH, activePumpTarget);
+  appendAuxStep(scheduler, aux);  // TEST_CHAIN before the first session must reach AUX (and be suppressed)
 
   SendIdentification();
   wdt_enable(WDTO_8S);
@@ -149,6 +154,7 @@ void loop() {
   if (sessionEndPending && (int32_t)(millis() - SESSION_END_TIMESTAMP) >= SCOPE_DRAIN_MS) {
     armToggleDevices(devices, false);
     slm.ArmToggle(false);
+    auxSessionDrained(aux);
     sessionEndPending = false;
   }
 
@@ -200,6 +206,9 @@ void ReconfigureChain() {
     Trigger* t1 = scheduler.GetTrigger(1);
     if (t1) t1->enabled = false;
   }
+  // AUX is the last step of reward chain 0, after the steps[0..3] patch, so those
+  // fixed indices are untouched and Config.h stays byte-identical with the _lite twin.
+  appendAuxStep(scheduler, aux);
 }
 
 void StartSession() {
@@ -207,6 +216,7 @@ void StartSession() {
   microscope.Trigger();
   scheduler.StartSession(SESSION_START_TIMESTAMP);
   ReconfigureChain();
+  aux.ResetSession();
 
   Serial.println(F("{\"level\":\"007\",\"device\":\"CONTROLLER\",\"event\":\"START\",\"timestamp\":0}"));
 
@@ -232,16 +242,26 @@ void StartSession() {
   Serial.print(F("{\"level\":\"000\",\"pr_step\":"));
   Serial.print(PR_STEP);
   Serial.println('}');
+  aux.ReportConfig();
 }
 
 void EndSession() {
   SESSION_END_TIMESTAMP = millis();
   microscope.Pause(SESSION_END_TIMESTAMP);
   scheduler.EndSession(SESSION_END_TIMESTAMP);
+  aux.SetTestFire(false);  // at END, not the drain: a test-context reward in the drain must not shock
 
   Serial.print(F("{\"level\":\"007\",\"device\":\"CONTROLLER\",\"event\":\"END\",\"timestamp\":"));
   Serial.print(SESSION_END_TIMESTAMP - SESSION_START_TIMESTAMP);
   Serial.println('}');
+}
+
+// Every other device's pin: AUX_SET_PIN refuses these.
+bool handleAux(int command, JsonDocument& json) {
+  const int8_t taken[] = { rLever.Pin(), lLever.Pin(), cue.Pin(), cue2.Pin(), pump.Pin(), pump2.Pin(),
+                           lickCircuit.Pin(), laser.Pin(), microscope.TriggerPin(), microscope.TimestampPin(),
+                           slm.TimestampPin() };
+  return handleAuxCommand(scheduler, aux, command, json, taken, sizeof(taken));
 }
 
 void ParseCommands() {
@@ -255,6 +275,7 @@ void ParseCommands() {
     buf[len] = '\0';
 
     if (len >= 5 && memcmp(buf, "*IDN?", 5) == 0) {
+      aux.ForceOff();
       SendIdentification();
       return;
     }
@@ -271,6 +292,7 @@ void ParseCommands() {
 
     if (!inputJson["cmd"].isNull()) {
       int command = inputJson["cmd"];
+      if (refusePinTakenByAux(aux, command, inputJson)) return;
 
       if (handleCommonDeviceCommand(devices, command, inputJson)) {
         // Update local shadow variables and reconfigure chain for duration changes
@@ -371,6 +393,7 @@ void ParseCommands() {
               armToggleDevices(devices, false);
               slm.ArmToggle(false);
             }
+            auxIdentify(aux, scheduler.IsSessionActive());
             SendIdentification(); break;
           case Cmd::TEST_CHAIN:
             scheduler.TestChain(millis());
@@ -432,7 +455,7 @@ void ParseCommands() {
             logParamChange(F("SLM"), F("duration"), slm.LaserDuration()); break;
 
           default:
-            logUnknownCommand(command);
+            if (!handleAux(command, inputJson)) logUnknownCommand(command);
             break;
         }
       }

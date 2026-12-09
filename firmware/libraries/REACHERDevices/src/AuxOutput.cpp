@@ -23,11 +23,14 @@ Aux::Aux(int8_t pin)
   active = false;
   startTimestamp = 0;
   endTimestamp = 0;
+  lowGap = false;
+  lowTimestamp = 0;
   draw.Reset(1, blockK, blockN);
 }
 
 AuxOutcome Aux::Fire(uint32_t now, bool testCtx) {
   if (testCtx && !testFire) return AuxOutcome::SUPPRESSED;
+  if (PulseActive(now)) return AuxOutcome::PULSE_ACTIVE;
   bool shock = (mode == AUX_MODE_BLOCK) ? draw.DrawBlock() : draw.DrawIndependent(probability);
   if (!shock) return AuxOutcome::OMITTED;
   StartPulse(now);
@@ -35,21 +38,31 @@ AuxOutcome Aux::Fire(uint32_t now, bool testCtx) {
 }
 
 void Aux::Await(uint32_t now) {
-  if (!active) return;
+  if (!active) {
+    // Closing the gap here keeps a millis() wrap from ever reopening it.
+    if (lowGap && !PulseActive(now)) lowGap = false;
+    return;
+  }
   // Overflow-safe: see Scheduler.cpp:232 for rationale (Bug 2.2)
   if ((int32_t)(now - endTimestamp) >= 0) {
-    digitalWrite(pin, LOW);
-    active = false;
+    EndPulse(now);
   } else if ((int32_t)(now - startTimestamp) >= 0) {
     digitalWrite(pin, HIGH);
   }
 }
 
 void Aux::ForceOff() {
+  if (active) EndPulse(millis());
   digitalWrite(pin, LOW);
-  active = false;
   startTimestamp = 0;
   endTimestamp = 0;
+}
+
+void Aux::EndPulse(uint32_t now) {
+  digitalWrite(pin, LOW);
+  active = false;
+  lowGap = true;
+  lowTimestamp = now;
 }
 
 void Aux::Test(uint32_t now) {

@@ -148,7 +148,7 @@ class CommandCode(IntEnum):
     LEVER_LH_SET_INACTIVE = 1380
     LEVER_LH_SET_ACTIVE = 1381
 
-    # --- AUX TTL output (14xx, Mega fr only) ---
+    # --- AUX TTL output (14xx, Mega fr, vi and pr) ---
     AUX_DISARM = 1400
     AUX_ARM = 1401
     AUX_TEST = 1403
@@ -176,6 +176,10 @@ ALL_PARADIGMS = list(PARADIGMS)
 # Paradigms with two-photon hardware (microscope, SLM) available. "_lite"
 # paradigms run on boards (e.g. UNO) that lack that hardware entirely.
 NON_LITE_PARADIGMS = [p for p in ALL_PARADIGMS if not p.endswith("_lite")]
+
+# The Mega operant sketches that carry the AUX (shock) output, named exactly:
+# never a "_lite" board, and not omission or pavlovian.
+AUX_PARADIGMS = ["fr", "vi", "pr"]
 
 
 def with_lite(*paradigms: str) -> List[str]:
@@ -824,75 +828,75 @@ COMMAND_REGISTRY: Dict[int, CommandSpec] = {
         paradigms=NON_LITE_PARADIGMS,
     ),
 
-    # --- AUX TTL output (14xx) --- (Mega fr only; never on "_lite" boards)
+    # --- AUX TTL output (14xx) --- (Mega fr, vi and pr; never on "_lite" boards)
     1400: CommandSpec(
         CommandCode.AUX_DISARM, "AUX_DISARM",
         "Disarm the AUX TTL output and force it LOW",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1401: CommandSpec(
         CommandCode.AUX_ARM, "AUX_ARM",
         "Arm the AUX TTL output (tail shock on rewarded presses)",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1403: CommandSpec(
         CommandCode.AUX_TEST, "AUX_TEST",
         "Fire one AUX pulse now, armed or not",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1472: CommandSpec(
         CommandCode.AUX_SET_DURATION, "AUX_SET_DURATION",
         "Set the AUX pulse width (ms, 1-5000)",
         payload_key="duration", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1477: CommandSpec(
         CommandCode.AUX_SET_ONSET_DELAY, "AUX_SET_ONSET_DELAY",
         "Set the AUX onset delay from the rewarded press (ms)",
         payload_key="delay", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1480: CommandSpec(
         CommandCode.AUX_SET_MODE, "AUX_SET_MODE",
         "Set the AUX draw mode (0 = independent, 1 = block)",
         payload_key="mode", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1481: CommandSpec(
         CommandCode.AUX_SET_PROBABILITY, "AUX_SET_PROBABILITY",
         "Set the AUX shock probability per reward (0-100, independent mode)",
         payload_key="probability", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1482: CommandSpec(
         CommandCode.AUX_SET_BLOCK_K, "AUX_SET_BLOCK_K",
         "Set shocks per block (k, clamped to 0..n; restarts the block)",
         payload_key="k", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1483: CommandSpec(
         CommandCode.AUX_SET_BLOCK_N, "AUX_SET_BLOCK_N",
         "Set rewards per block (n, 1-100; restarts the block)",
         payload_key="n", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1484: CommandSpec(
         CommandCode.AUX_SET_SEED, "AUX_SET_SEED",
         "Set the AUX PRNG seed (0 = auto at session start)",
         payload_key="seed", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1485: CommandSpec(
         CommandCode.AUX_SET_TEST_FIRE, "AUX_SET_TEST_FIRE",
         "Allow AUX pulses in test mode and TEST_CHAIN (default off)",
         payload_key="enable", payload_type="bool",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
     1476: CommandSpec(
         CommandCode.AUX_SET_PIN, "AUX_SET_PIN",
         "Move the AUX shock output to another pin (drops any pulse first)",
         payload_key="pin", payload_type="int",
-        paradigms=["fr"], requires_cap="aux",
+        paradigms=AUX_PARADIGMS, requires_cap="aux",
     ),
 }
 

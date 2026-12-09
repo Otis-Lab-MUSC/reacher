@@ -419,6 +419,7 @@ void Scheduler::LogAuxOutcome(uint8_t outcome, uint32_t startTs, uint32_t endTs)
   Serial.print(startTs - sessionOffset);
   Serial.print(F(",\"end_timestamp\":"));
   Serial.print(endTs - sessionOffset);
+  if ((AuxOutcome)outcome == AuxOutcome::PULSE_ACTIVE) Serial.print(F(",\"reason\":\"pulse_active\""));
   Serial.println('}');
 }
 #endif
@@ -557,6 +558,10 @@ void Scheduler::StartSession(uint32_t now) {
   // Reset laser oscillation state from previous session
   if (laser) laser->Reset();
   if (laser) laser->SetSessionActive(true);
+#if defined(__AVR_ATmega2560__)
+  // Starting a session ends test mode; a test pulse never runs into it.
+  if (aux) aux->ForceOff();
+#endif
 }
 
 void Scheduler::EndSession(uint32_t now) {
@@ -607,6 +612,9 @@ void Scheduler::SetTestMode(bool enable, uint32_t now) {
     }
     if (leverRH) leverRH->SetTimeoutEnd(0);
     if (leverLH) leverLH->SetTimeoutEnd(0);
+#if defined(__AVR_ATmega2560__)
+    if (aux) aux->ForceOff();  // a test pulse never carries over into test mode
+#endif
   } else {
     ClearPending();
     if (cue) noTone(cue->Pin());

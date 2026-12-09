@@ -31,6 +31,10 @@ AUX_CONTRACT = {
     1485: ("AUX_SET_TEST_FIRE", "enable"),
 }
 
+#: The Mega operant sketches that carry the shock output, exactly.
+AUX_PARADIGMS = ("fr", "vi", "pr")
+NO_AUX_PARADIGMS = ("omission", "pavlovian", "fr_lite", "pr_lite", "vi_lite", "omission_lite")
+
 needs_firmware = pytest.mark.skipif(not FIRMWARE.is_dir(), reason="firmware/ tree absent (wheel-only install)")
 
 
@@ -41,7 +45,7 @@ def test_spec_matches_contract(code):
     assert spec.name == name
     assert spec.code == CommandCode[name] == code
     assert spec.payload_key == key
-    assert spec.paradigms == ["fr"]
+    assert spec.paradigms == list(AUX_PARADIGMS)
     assert spec.requires_cap == "aux"
 
 
@@ -50,13 +54,14 @@ def test_no_other_command_requires_a_cap():
     assert gated == set(AUX_CONTRACT)
 
 
-@pytest.mark.parametrize("paradigm", ["pr", "vi", "omission", "pavlovian", "fr_lite", "pr_lite", "vi_lite", "omission_lite"])
-def test_aux_only_on_fr(paradigm):
+@pytest.mark.parametrize("paradigm", NO_AUX_PARADIGMS)
+def test_aux_never_offered_outside_fr_vi_pr(paradigm):
     assert not set(AUX_CONTRACT) & set(get_commands_for_paradigm(paradigm))
 
 
-def test_aux_offered_to_fr_by_paradigm():
-    assert set(AUX_CONTRACT) <= set(get_commands_for_paradigm("fr"))
+@pytest.mark.parametrize("paradigm", AUX_PARADIGMS)
+def test_aux_offered_by_paradigm(paradigm):
+    assert set(AUX_CONTRACT) <= set(get_commands_for_paradigm(paradigm))
 
 
 def test_test_fire_payload_is_bool():
@@ -118,21 +123,39 @@ def test_pins_header_declares_pin_aux_22():
 
 
 @needs_firmware
-def test_fr_handles_every_aux_command_and_fr_lite_none():
+def test_fr_vi_pr_handle_every_aux_command_and_the_rest_none():
     doc = schema.dump(REPO_ROOT)
     sketches = {s["name"]: s for s in doc["firmware"]["sketches"]}
     names = {name for name, _ in AUX_CONTRACT.values()}
-    assert names <= set(sketches["fr"]["cmd_refs"])
-    for other in ("pr", "vi", "omission", "pavlovian", "fr_lite", "pr_lite", "vi_lite", "omission_lite"):
+    for paradigm in AUX_PARADIGMS:
+        assert names <= set(sketches[paradigm]["cmd_refs"]), paradigm
+    for other in NO_AUX_PARADIGMS:
         assert not names & set(sketches[other]["cmd_refs"]), other
 
 
 @needs_firmware
-def test_fr_sketch_contract_strings():
-    ino = (FIRMWARE / "fr" / "fr.ino").read_text()
+@pytest.mark.parametrize("paradigm", AUX_PARADIGMS)
+def test_aux_sketch_contract_strings(paradigm):
+    ino = (FIRMWARE / paradigm / f"{paradigm}.ino").read_text()
     assert '\\"caps\\":\\"aux\\"' in ino
-    assert "numSteps < MAX_CHAIN_STEPS" in ino
+    assert "handleAuxCommand(" in ino
+    assert "scheduler.RegisterAux(&aux);" in ino
+    assert "refusePinTakenByAux(" in ino
+
+
+@needs_firmware
+@pytest.mark.parametrize("paradigm", NO_AUX_PARADIGMS)
+def test_other_sketches_carry_no_aux(paradigm):
+    ino = (FIRMWARE / paradigm / f"{paradigm}.ino").read_text()
+    assert "caps" not in ino
+    assert "AuxControl" not in ino
+
+
+@needs_firmware
+def test_shared_aux_module_contract_strings():
+    source = (FIRMWARE / "libraries" / "REACHERDevices" / "src" / "AuxControl.cpp").read_text()
+    assert "numSteps >= MAX_CHAIN_STEPS" in source
     # Disarm must drop a pulse in flight, not only clear the armed flag.
-    disarm = re.search(r"case Cmd::AUX_DISARM:(.*?)break;", ino, re.S)
+    disarm = re.search(r"case Cmd::AUX_DISARM:(.*?)break;", source, re.S)
     assert disarm and "aux.ForceOff();" in disarm.group(1)
     assert "ClearPendingFor(DeviceType::AUX)" in disarm.group(1)

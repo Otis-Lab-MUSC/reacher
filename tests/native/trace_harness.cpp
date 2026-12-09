@@ -53,7 +53,7 @@ void tick() {
 int level(int pin) { return pin >= 0 && pin < NUM_PINS && g_outLevel[pin] == HIGH ? 1 : 0; }
 
 void report(const char* label, uint32_t t) {
-#if defined(HAS_AUX)  // the Mega fr sketch is the only one with an Aux
+#if defined(HAS_AUX)  // the Mega fr, vi and pr sketches carry an Aux
   int auxOn = level(aux.Pin());
 #else
   int auxOn = 0;
