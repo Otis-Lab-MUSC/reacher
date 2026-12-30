@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-30
+
 ### Added
 - Shock output (AUX) for the Mega `vi` and `pr` sketches: the 14xx AUX commands are offered for
   exactly `fr`, `vi` and `pr` (never a `_lite` board, omission or pavlovian), still only to firmware
